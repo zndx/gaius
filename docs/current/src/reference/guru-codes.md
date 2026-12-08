@@ -161,6 +161,9 @@ Complete catalog of error codes used across the Gaius platform.
 | `#EM.00000001.NOVISION` | ColBERT-Zero asked to embed an image/PDF | Use Qwen3.8-27B vision; index extracted text |
 | `#EM.00000002.NOPYLATE` | `pylate` not installed | `uv sync` |
 | `#EM.00000003.RETIRED` | ColPali / ColNomic / ColQwen requested | Use `lightonai/ColBERT-Zero` |
+| `#EM.00000004.NOCARD` | No idle leftover GPU (20000 MiB free on GPU 5 or 4) | Leave GPUs 0–3 on thinking. Do not share a card |
+| `#EM.00000005.NOVIDEO` | Clipstral could not read or segment the file | Check the path, duration, and `ffmpeg` |
+| `#EM.00000006.BADINDEX` | Video upsert targeted the wrong Qdrant collection or shape | Use `gaius_video_clipstral`, 1024-d cosine |
 
 ### GR — gRPC
 

@@ -10,7 +10,7 @@ Embeddings are learned vector representations that encode semantic relationships
 "pizza recipe"     → [-0.67, 0.12, -0.33, ...] (distant)
 ```
 
-Gaius uses ColBERT-Zero (`lightonai/ColBERT-Zero` via pylate) for every embedding: 128-dim per-token vectors scored by MaxSim, plus a mean `agg` vector per document for projection. The engine loads it on demand on the light GPU (`gaius.engine.embeddings.colbert`); there is no vLLM embedding endpoint.
+Text embeddings are ColBERT-Zero (`lightonai/ColBERT-Zero` via pylate): 128-dim per-token vectors scored by MaxSim, plus a mean `agg` vector per document for projection. The engine loads it on demand on the light GPU (`gaius.engine.embeddings.colbert`); there is no vLLM embedding endpoint. Video clips use Clipstral in a separate collection (`gaius.engine.embeddings.clipstral`).
 
 ## Point Clouds in Gaius
 
@@ -46,6 +46,8 @@ UMAP preserves local neighborhood structure — points that are close in `agg` s
 ### Multi-Vector Architecture
 
 Gaius uses **ColBERT-Zero** (`lightonai/ColBERT-Zero`) for document retrieval: late-interaction MaxSim over 128-d token vectors. Contrastive pre-training is multi-vector from the start, on public Nomic-embed data (Apache 2.0). Aggregated mean vectors live in Qdrant's `"agg"` field for grid projection. Collection: `gaius_kb_colbert_zero` (not compatible with the retired ColNomic index). Vision/PDF is not this model — that is Qwen3.8-27B.
+
+Video uses a second encoder, **Clipstral** (`mistralai/Mistral-Multimodal-Embed-1B`). It is open-weight Apache 2.0 (weights and inference code), not a full-open training release, and it does not replace ColBERT-Zero. Each clip of at most 60 seconds becomes one L2-normalized 1024-d vector from 16 frames. Those vectors are the lookup keys in `gaius_video_clipstral`; the payload (source path, start, end) is the posting a cosine query returns. That collection is dense cosine, not MaxSim, because Clipstral emits one vector per clip. `/video index` and `/video search` run in the CLI process on GPU 5 or 4 and do not load onto the thinking fence.
 
 ## Mapping to the Grid
 

@@ -229,6 +229,9 @@ class GaiusCLI:
                 # Reindex KB to Qdrant (via Engine or local)
                 elif command == "reindex":
                     result["data"] = self._run_async(self._cmd_reindex(args))
+                # Clipstral video index. Runs here, not in the thinking engine.
+                elif command == "video":
+                    result["data"] = self._cmd_video(args)
                 # Init - full initialization pipeline via Engine
                 elif command == "init":
                     result["data"] = self._run_async(self._cmd_init(args))
@@ -1396,6 +1399,7 @@ class GaiusCLI:
                 "grid": "Get ASCII grid representation",
                 "minigrid [pos]": "Get 9x9 Embed/Iso mini-grid data for position",
                 "reindex": "Reindex KB documents to Qdrant and refresh grid",
+                "video [index|search|status]": "Clipstral video index (Qdrant gaius_video_clipstral)",
                 "tenuki [pos]": "Find strategic jump point (high-curvature region)",
                 "help": "Show this help",
                 # Primary agentic interface
@@ -1432,6 +1436,30 @@ class GaiusCLI:
             },
             "tagline": "/sitrep to start your day! Use /ask for queries, /thoughts for cognition.",
         }
+
+    def _cmd_video(self, args: str) -> dict:
+        """Clipstral video index on the Gaius Qdrant.
+
+        /video status
+        /video index <path>
+        /video search <text>
+        """
+        from gaius.search.video_index import index_status, index_video, search_videos
+
+        parts = args.split(maxsplit=1)
+        sub = parts[0].lower() if parts else "status"
+        rest = parts[1].strip() if len(parts) > 1 else ""
+        if sub == "status":
+            return index_status()
+        if sub == "index":
+            if not rest:
+                raise RuntimeError("usage: /video index <path>")
+            return index_video(rest)
+        if sub == "search":
+            if not rest:
+                raise RuntimeError("usage: /video search <text>")
+            return {"hits": search_videos(rest)}
+        raise RuntimeError("usage: /video status | /video index <path> | /video search <text>")
 
     # --- Model Registry Commands ---
 

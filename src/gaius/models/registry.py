@@ -37,6 +37,7 @@ class ModelCapability(Enum):
     THINKING = auto()  # Request-mode thinking traces (on by default for Qwen3.8)
     OPEN_THINKING = auto()  # Olmo 3: full model flow is public (data, code, checkpoints)
     DECISIONS = auto()  # Structured reads (d3_server /v1/systemone); dual-d3-flash beside thinking
+    VIDEO_EMBEDDING = auto()  # Clipstral clip vector (not the text embedder)
 
     def surface_label(self) -> str:
         """Operator-facing capability token. Ordered arrays use these strings."""
@@ -69,6 +70,7 @@ class TaskType(Enum):
     # Embedding tasks
     TEXT_EMBEDDING = "text_embedding"
     VISION_EMBEDDING = "vision_embedding"
+    VIDEO_EMBEDDING = "video_embedding"
 
     # Specialized
     SWARM_LEADER = "swarm_leader"
@@ -522,6 +524,28 @@ COLBERT_ZERO = ModelSpec(
         "Contrastive pre-training in the multi-vector setting on public Nomic data."
     ),
     tags=["open-embedding", "colbert", "late-interaction", "pylate", "apache-2"],
+)
+
+# Video embedding. Open weights + inference code. Not a Complete token,
+# and not a substitute for ColBERT-Zero.
+CLIPSTRAL = ModelSpec(
+    model_id="mistralai/Mistral-Multimodal-Embed-1B",
+    name="Clipstral",
+    provider="clipstral",
+    capabilities=[ModelCapability.VIDEO_EMBEDDING],
+    task_scores={
+        TaskType.VIDEO_EMBEDDING: 1.0,
+    },
+    embedding_dim=1024,
+    parameters_b=1.24,
+    memory_mb=2500,
+    description=(
+        "Open-weight dual encoder (Apache 2.0) for text, image, and video. "
+        "One L2-normalized 1024-d vector per clip. "
+        "Indexed in Qdrant collection gaius_video_clipstral. "
+        "Does not replace ColBERT-Zero."
+    ),
+    tags=["video-embedding", "clipstral", "apache-2", "open-weights"],
 )
 
 # Text embedding - Nomic
@@ -1011,6 +1035,7 @@ class ModelRegistry:
             OLMO3_32B_THINK,
             # Embedding models
             COLBERT_ZERO,
+            CLIPSTRAL,
             NOMIC_EMBED_TEXT,
             NOMIC_EMBED_VISION,
             # API models
