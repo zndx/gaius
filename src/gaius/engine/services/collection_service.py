@@ -1556,10 +1556,15 @@ class CollectionService:
                             WHERE cs.card_id = c.card_id
                               AND cs.summary_type = 'open_weights'
                        ))
-                ORDER BY c.created_at ASC
+                -- Current cards first. Oldest-first spent every slot on the
+                -- stale pool (372 of them already have images) while the
+                -- surface gate only publishes source_date within current_days.
+                ORDER BY (c.source_date > CURRENT_DATE - $3::int) DESC,
+                         c.source_date DESC NULLS LAST,
+                         c.created_at ASC
                 LIMIT $2
                 """,
-                col_id, limit,
+                col_id, limit, current_days(),
             )
 
         if not rows:
