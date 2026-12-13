@@ -27,6 +27,7 @@ fn surface_title(project: &str) -> String {
     match project.trim().to_ascii_lowercase().as_str() {
         "gaius" => "Gaius".into(),
         "signals" => "Signals".into(),
+        "signals-hardware" => "Hardware".into(),
         "aegir" => "Ægir".into(),
         "atelier" => "Atelier".into(),
         "" => "Peer".into(),
