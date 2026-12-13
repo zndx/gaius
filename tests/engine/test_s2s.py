@@ -23,6 +23,7 @@ from gaius.engine.s2s import (
     local_primary_ui,
     local_response,
     local_surfaces,
+    surface_title,
 )
 
 
@@ -122,6 +123,11 @@ async def test_collect_skips_peers_without_primary_ui(
     monkeypatch.delenv("GAIUS_ADVERTISE_HOST", raising=False)
     rows = await collect_peer_surfaces(SimpleNamespace(config=None))
     assert all(r["project"] != "signals" for r in rows)
+
+
+def test_hardware_menu_title_is_hardware() -> None:
+    assert surface_title("signals-hardware") == "Hardware"
+    assert surface_title("Signals-Hardware") == "Hardware"
 
 
 @pytest.mark.asyncio

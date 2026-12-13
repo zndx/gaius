@@ -302,6 +302,7 @@ def surface_title(project: str) -> str:
     known = {
         "gaius": "Gaius",
         "signals": "Signals",
+        "signals-hardware": "Hardware",
         "aegir": "Ægir",
         "atelier": "Atelier",
     }
