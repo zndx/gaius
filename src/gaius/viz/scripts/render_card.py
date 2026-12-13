@@ -368,7 +368,12 @@ def realize_shapes(shapes, data):
     import bpy
     import bmesh
 
-    curvature = data.get("curvature", 0.5)
+    if data.get("curvature") is None:
+        raise RuntimeError(
+            "#GE.00000001.NORICCI card curvature is missing. "
+            "Refusing to paint 0.5 as Ollivier-Ricci."
+        )
+    curvature = float(data["curvature"])
     persistence = data.get("persistence", 0.5)
     complexity = data.get("complexity", 0.5)
     boundary = data.get("boundary", 0.5)
@@ -581,7 +586,12 @@ def setup_lighting(data: dict):
     import bpy
 
     grad_x, grad_y = data.get("gradient_direction", (0.0, 1.0))
-    curvature = data.get("curvature", 0.5)
+    if data.get("curvature") is None:
+        raise RuntimeError(
+            "#GE.00000001.NORICCI card curvature is missing. "
+            "Refusing to paint 0.5 as Ollivier-Ricci."
+        )
+    curvature = float(data["curvature"])
 
     # ALL LIGHTS NEUTRAL/COOL — warmth comes ONLY from the plasma core
     # This creates the concept's look: blue-white surfaces with warm amber
@@ -812,7 +822,12 @@ def _set_gn_inputs(data: dict):
         print("WARNING: No 'ManifoldGeoNodes' modifier found, falling back to procedural")
         return False
 
-    curvature = data.get("curvature", 0.5)
+    if data.get("curvature") is None:
+        raise RuntimeError(
+            "#GE.00000001.NORICCI card curvature is missing. "
+            "Refusing to paint 0.5 as Ollivier-Ricci."
+        )
+    curvature = float(data["curvature"])
     persistence = data.get("persistence", 0.5)
     complexity = data.get("complexity", 0.5)
     boundary = data.get("boundary", 0.5)

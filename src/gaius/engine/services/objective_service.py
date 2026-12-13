@@ -394,6 +394,23 @@ OBJECTIVES: dict[str, ObjectiveSpec] = {
 }
 
 
+def theta_encode_passed(err: str, completed: bool, within: bool) -> bool:
+    """Encode passes only when the week finished inside the horizon.
+
+    ``#THETA.00000014.NOUNDERSTANDING`` and any other ``#THETA`` error fail
+    the gate. An unfinished row does not pass.
+    """
+    text = err or ""
+    if "NOUNDERSTANDING" in text or text.startswith("#THETA."):
+        return False
+    return bool(completed) and bool(within) and not text.strip()
+
+
+def theta_kg_passed(completed: bool, selected: int, bertsubs_fail: bool) -> bool:
+    """A completed run that selected nothing did not build a graph."""
+    return bool(completed) and int(selected) > 0 and not bertsubs_fail
+
+
 class ObjectiveService:
     """Runs objective verifications; writes objective_verifications;
     updates the efficacy ledger."""
@@ -493,7 +510,7 @@ class ObjectiveService:
             now = datetime.now(timezone.utc)
             ts = finished if finished.tzinfo else finished.replace(tzinfo=timezone.utc)
             within = (now - ts) <= timedelta(hours=hours)
-        encode_fail = err.startswith("#THETA.00000009") or err.startswith("#THETA.00000010")
+        encode_ok = theta_encode_passed(err, completed, within)
         bertsubs_fail = (
             "ONTOLOGY_INVALID" in err
             or "THINCABI" in err
@@ -502,7 +519,7 @@ class ObjectiveService:
         )
         gate(
             "encode",
-            (completed or not encode_fail) and within if completed else not encode_fail,
+            encode_ok,
             err or f"status={row['status']} slice={slice_id} within_horizon={within}",
         )
         gate("nvar", row["urgency"] is not None or completed, f"urgency={row['urgency']}")
@@ -513,7 +530,11 @@ class ObjectiveService:
         )
         gate(
             "kg",
-            completed and int(row["candidates_selected"] or 0) >= 0 and not bertsubs_fail,
+            theta_kg_passed(
+                completed,
+                int(row["candidates_selected"] or 0),
+                bertsubs_fail,
+            ),
             f"candidates_selected={row['candidates_selected']}",
         )
         gate(

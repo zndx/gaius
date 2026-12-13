@@ -82,7 +82,12 @@ def expand_grammar(data: dict) -> list[tuple[str, dict]]:
     Card features control rule weights -- different cards diverge.
     hash(card_id) seeds the RNG -- same card always reproduces.
     """
-    curvature = data.get("curvature", 0.5)
+    if data.get("curvature") is None:
+        raise RuntimeError(
+            "#GE.00000001.NORICCI card curvature is missing. "
+            "Refusing to paint 0.5 as Ollivier-Ricci."
+        )
+    curvature = float(data["curvature"])
     persistence = data.get("persistence", 0.5)
     complexity = data.get("complexity", 0.5)
     b1 = data.get("b1", 0)

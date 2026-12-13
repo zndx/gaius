@@ -28,7 +28,7 @@ from typing import Any
 
 import numpy as np
 
-from .data import CardVizData
+from .data import CardVizData, require_curvature
 from .grammar import (
     CORE,
     FILAMENT,
@@ -295,7 +295,7 @@ def _add_materials(props: Any, data: dict) -> None:
     edges where refraction catches light. Cool blue-white palette, minimal
     warm core glow. Concept reference: gaius-viz-concept-2026-02-22a.png
     """
-    curvature = data.get("curvature", 0.5)
+    curvature = require_curvature(data)
     boundary = data.get("boundary", 0.5)
 
     color = _curvature_color(curvature)
@@ -394,7 +394,7 @@ def _add_lights(props: Any, data: dict) -> None:
     import pyluxcore
 
     grad_x, grad_y = data.get("gradient_direction", (0.0, 1.0))
-    curvature = data.get("curvature", 0.5)
+    curvature = require_curvature(data)
     boundary = data.get("boundary", 0.5)
 
     # Concept-art lighting: subtle backlight that catches glass edges,
@@ -482,7 +482,7 @@ def _add_shape(
     data: dict,
 ) -> None:
     """Generate mesh for a grammar shape and add as LuxCore inlinedmesh."""
-    curvature = data.get("curvature", 0.5)
+    curvature = require_curvature(data)
     complexity = data.get("complexity", 0.5)
     boundary = data.get("boundary", 0.5)
     s = xf.get("scale", 1.0)

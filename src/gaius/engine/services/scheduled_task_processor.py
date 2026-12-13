@@ -353,10 +353,8 @@ class ScheduledTaskProcessor(BaseDaemon):
                 wid = await asyncio.to_thread(bind_workload_id, kind, proposed)
             except YkAdmitError as e:
                 if GURU_ENVELOPE in str(e):
-                    # (2026-09-04) The leaf is full and every holder outranks us:
-                    # YuniKorn backpressure. A deferral, not a failure — the
-                    # cadence retries (07:00: clt_skos_admit errored in 1 s
-                    # against the CLT probe + an ambient run's embedding).
+                    # The leaf is full. This run did not complete. The next
+                    # cadence tick retries. status=deferred is not success.
                     logger.warning(
                         "%s deferred: %s's leaf at cap, no lower-priority holder to yield — "
                         "next cadence tick retries (%s)",
@@ -380,11 +378,9 @@ class ScheduledTaskProcessor(BaseDaemon):
                 await asyncio.to_thread(apply_and_admit, wid, kind)
             except YkAdmitError as e:
                 if GURU_PRECLUDED in str(e):
-                    # (2026-09-06) A RUNNING coordination Activity (a peer's declared
-                    # run in the Signals Airflow) precludes this class's leaf. A
-                    # declared deferral — not a timeout, not a failure; the cadence
-                    # retries once the activity ends. No admit-timeout forecast: no
-                    # window was waited out.
+                    # A RUNNING coordination Activity precludes this leaf.
+                    # This run did not complete. The next tick retries after
+                    # the activity ends. status=deferred is not success.
                     logger.warning(
                         "%s deferred: %s's leaf precluded by a coordination activity — "
                         "next cadence tick retries (%s)",
@@ -443,8 +439,8 @@ class ScheduledTaskProcessor(BaseDaemon):
                 except Exception:  # noqa: BLE001 — ledger is fail-open
                     logger.debug("ledger record for YK admit skipped", exc_info=True)
                 if GURU_NOTADMITTED in str(e) or GURU_ENVELOPE in str(e):
-                    # Not placed within the admit net / leaf at cap: YK backpressure
-                    # is a deferral (the cadence retries), never a failure row.
+                    # Not placed. This run did not complete. The next tick
+                    # retries. status=deferred is not a completed run.
                     return {
                         "status": "deferred",
                         "reason": "yk_admission",
@@ -616,14 +612,10 @@ class ScheduledTaskProcessor(BaseDaemon):
                     "returncode": 0,
                     "last_lines": output_lines[-10:],
                 }
-            # YuniKorn admission timeout is a DEFERRAL, not a failure: the
-            # cluster has one spare GPU token beside thinking's four and the
-            # embedding sentinel's one, so a light/extract claim that arrives
-            # while another holds it simply waits its turn. Booking that as
-            # `error` produced 44 false failure rows in 48 h (2026-09-02/03)
-            # and hid nothing real — the next cadence tick re-runs the flow.
-            # Timeout doctrine: inconclusive about the work, a theory about
-            # the queue; the D6 ledger row is recorded at the admit site.
+            # Admission timed out. This run did not complete. The next
+            # cadence tick retries. status=deferred is not a completed run.
+            # Booking it as `error` made the row look like a flow crash and
+            # the cadence still retries either way.
             tail = "\n".join(output_lines[-40:])
             if "#YK.00000002.NOTADMITTED" in tail or "#CLT.00000002.NOLIGHT" in tail:
                 logger.warning(
@@ -908,9 +900,7 @@ class ScheduledTaskProcessor(BaseDaemon):
                 "card_synced_count": len(card_syncs) - len(card_sync_failed),
                 "card_sync_failed_count": len(card_sync_failed),
             }
-            # Agenda entry as a real Brief (Qwen3.8-27B summary of the
-            # published cards' summaries, with public links) — fail-open
-            # to the fact line inside emit_publish_brief.
+            # Agenda entry as a real Brief. A missing brief fails this task.
             from gaius.engine.services.agenda_emit import emit_publish_brief
 
             brief_payload = dict(published)
@@ -986,15 +976,11 @@ class ScheduledTaskProcessor(BaseDaemon):
                 logger.debug("publish forecast record skipped", exc_info=True)
             if card_sync_failed:
                 failed_ids = [c.get("card_id", "?") for c in card_sync_failed]
-                published["status"] = "failed"
-                published["error"] = (
+                raise RuntimeError(
                     f"#COL.00000017.CARDKVFAIL {len(card_sync_failed)} card "
-                    f"page(s) published in DB but not synced to KV: "
+                    f"page(s) are in Postgres and not in KV: "
                     f"{', '.join(failed_ids)}\n"
-                    "  Cards stay published locally; the freshness objective "
-                    "reconciles.\n"
-                    "  Try: /health fix pipeline; or gaius-cli "
-                    "'/publish sync'"
+                    "  Try: /health fix pipeline; or gaius-cli '/publish sync'"
                 )
             return published
 

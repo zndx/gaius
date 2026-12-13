@@ -54,10 +54,8 @@ async def run_probe_batch(pool: Any, *, gpu_index: int = 4) -> dict[str, Any]:
     )
 
     await ensure_tape(pool)
-    # No light GPU token free (thinking holds four, the embedding sentinel
-    # one; a prospects extract or a CLT/SKOS admit may hold the last): a
-    # deferral, not a failure — the probe runs every 5 min and takes the
-    # next free slot. Raising here booked an error row per miss.
+    # No light GPU token free. This probe did not run. The 5-minute
+    # cadence retries. status=deferred is not a completed probe.
     # Standing CLT worker process ↔ gaius-clt: a LIGHT claim (one GPU token,
     # like embedding). The free-slot gate applies only while our own claim is
     # not yet admitted — once gaius-clt holds its token, light_wait_available

@@ -188,96 +188,42 @@ class GeometryComputer:
     def _compute_ricci_curvature(
         self, graph: nx.Graph, embeddings: np.ndarray
     ) -> np.ndarray:
-        """
-        Compute Ollivier-Ricci curvature using GraphRicciCurvature library
-        or fallback to variance-based approximation.
+        """Ollivier-Ricci curvature from GraphRicciCurvature.
 
-        Args:
-            graph: k-NN graph
-            embeddings: (n, d) original embeddings
-
-        Returns:
-            (n,) array of per-node curvatures
+        A missing library or a failed solve raises. A variance stand-in
+        is not curvature.
         """
         n_points = graph.number_of_nodes()
         node_curvatures = np.zeros(n_points)
+        try:
+            from GraphRicciCurvature.OllivierRicci import OllivierRicci
 
-        if self.use_ricci_library:
-            try:
-                from GraphRicciCurvature.OllivierRicci import OllivierRicci
+            from gaius.core.fork_safety import install_inprocess_ricci
 
-                from gaius.core.fork_safety import install_inprocess_ricci
+            # proc=1 still builds multiprocessing.get_context("fork").Pool.
+            # install_inprocess_ricci runs that kernel on this thread so
+            # the worker cannot inherit :50051 (2026-08-28, 2026-11-07).
+            install_inprocess_ricci()
+            orc = OllivierRicci(
+                graph, alpha=0.5, method="OTD", verbose="ERROR", proc=1
+            )
+            orc.compute_ricci_curvature()
 
-                logger.debug("Using GraphRicciCurvature library for Ricci curvature")
+            for node in graph.nodes():
+                edge_curvatures = [
+                    orc.G[node][neighbor].get("ricciCurvature", 0.0)
+                    for neighbor in graph.neighbors(node)
+                ]
+                if edge_curvatures:
+                    node_curvatures[node] = np.mean(edge_curvatures)
 
-                # proc=1 still builds multiprocessing.get_context("fork").Pool.
-                # install_inprocess_ricci runs that kernel on this thread so
-                # the worker cannot inherit :50051 (2026-08-28, 2026-11-07).
-                install_inprocess_ricci()
-                orc = OllivierRicci(
-                    graph, alpha=0.5, method="OTD", verbose="ERROR", proc=1
-                )
-                orc.compute_ricci_curvature()
-
-                # Extract node curvatures (average of incident edges)
-                for node in graph.nodes():
-                    edge_curvatures = [
-                        orc.G[node][neighbor].get("ricciCurvature", 0.0)
-                        for neighbor in graph.neighbors(node)
-                    ]
-                    if edge_curvatures:
-                        node_curvatures[node] = np.mean(edge_curvatures)
-
-                return node_curvatures
-
-            except ImportError:
-                logger.warning("GraphRicciCurvature not available, using fallback")
-            except Exception as e:
-                logger.warning(f"GraphRicciCurvature failed: {e}, using fallback")
-
-        # Fallback: variance-based approximation
-        logger.debug("Using variance-based curvature approximation")
-        return self._compute_curvature_fallback(graph, embeddings)
-
-    def _compute_curvature_fallback(
-        self, graph: nx.Graph, embeddings: np.ndarray
-    ) -> np.ndarray:
-        """
-        Fallback curvature using local variance.
-
-        High variance in neighborhood distances → negative curvature (boundary)
-        Low variance → positive curvature (interior)
-
-        Args:
-            graph: k-NN graph
-            embeddings: (n, d) embeddings
-
-        Returns:
-            (n,) curvature approximation
-        """
-        n_points = len(embeddings)
-        curvatures = np.zeros(n_points)
-
-        for node in range(n_points):
-            neighbors = list(graph.neighbors(node))
-            if len(neighbors) < 2:
-                continue
-
-            # Get distances from node to all neighbors
-            neighbor_dists = [
-                graph[node][neighbor]["weight"] for neighbor in neighbors
-            ]
-
-            # Compute variance (normalize by mean to make scale-invariant)
-            mean_dist = np.mean(neighbor_dists)
-            if mean_dist > 0:
-                variance = np.var(neighbor_dists)
-                # Map variance to curvature: low var → positive, high var → negative
-                # Empirical scaling: variance/mean² in [0, 1] maps to κ in [-1, 1]
-                normalized_var = variance / (mean_dist**2)
-                curvatures[node] = 1.0 - 2.0 * np.clip(normalized_var, 0, 1)
-
-        return curvatures
+            return node_curvatures
+        except Exception as e:
+            raise RuntimeError(
+                "#GE.00000001.NORICCI Ollivier-Ricci did not compute. "
+                "Refusing a variance stand-in.\n"
+                f"  cause: {e}"
+            ) from e
 
     def _compute_gradients_2d(
         self,

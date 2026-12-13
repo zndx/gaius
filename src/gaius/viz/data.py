@@ -26,6 +26,19 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 
+def require_curvature(data: dict) -> float:
+    """Ollivier-Ricci supplied by the caller, or a hard failure.
+
+    ``0.5`` was the missing-value paint. It is not a curvature.
+    """
+    if not isinstance(data, dict) or data.get("curvature") is None:
+        raise RuntimeError(
+            "#GE.00000001.NORICCI card curvature is missing. "
+            "Refusing to paint 0.5 as Ollivier-Ricci."
+        )
+    return float(data["curvature"])
+
+
 @dataclass
 class CardVizData:
     """Mathematical features for a single card's visualization.
@@ -38,8 +51,9 @@ class CardVizData:
     collection_id: str
     title: str
 
-    # Differential geometry (from GeometryComputer)
-    curvature: float = 0.5          # Ollivier-Ricci, normalized
+    # Differential geometry (from GeometryComputer). Missing curvature
+    # is not 0.5. require_curvature refuses to paint a stand-in.
+    curvature: float | None = None
     gradient_direction: tuple[float, float] = (0.0, 0.0)  # 2D unit vector
 
     # Topology (from TDAComputer / IsoFeatureComputer)

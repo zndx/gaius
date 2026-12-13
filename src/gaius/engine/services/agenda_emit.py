@@ -4,9 +4,9 @@ Intents: brief (letter/memo for an executive), reminder (shared
 suggestion list), session (catch-up with a colleague; headlines in
 the calendar description).
 
-Emit is observability: a failed write is logged with a guru and must
-not raise into the task that produced the surface. Do not invent
-filings, holders, or news that the clocks did not produce.
+A failed write raises #AG.00000005.EMITFAIL into the task that produced
+the surface. Do not invent filings, holders, or news that the clocks
+did not produce.
 """
 
 from __future__ import annotations
@@ -51,7 +51,7 @@ def upsert(
     with_whom: str = "",
     slug: str = "",
     root: Path | None = None,
-) -> AgendaItem | None:
+) -> AgendaItem:
     """Create or rewrite the card for this day's slug (no twins)."""
     try:
         kb = root or kb_root_from_env()
@@ -87,8 +87,7 @@ def upsert(
             with_whom=with_whom,
         )
     except (AgendaError, OSError) as exc:
-        logger.error("%s\n  cause: %s", GURU_EMITFAIL, exc)
-        return None
+        raise RuntimeError(f"{GURU_EMITFAIL}\n  cause: {exc}") from exc
 
 
 def emit(
@@ -104,7 +103,7 @@ def emit(
     intent: str = "",
     with_whom: str = "",
     root: Path | None = None,
-) -> AgendaItem | None:
+) -> AgendaItem:
     """Back-compat alias for upsert (rewrite if the day's skewer exists)."""
     return upsert(
         kind=kind,
@@ -598,30 +597,12 @@ async def emit_publish_brief(
         if not brief:
             raise RuntimeError("thinking returned empty Brief")
         body = f"{brief}\n\n---\n{fact_line}\n"
-    except Exception as e:  # noqa: BLE001 — journal decoration is fail-open
-        logger.warning(f"#AG.00000002.BRIEFFAIL publish Brief failed: {e}")
-        prior_item = _todays_brief_item(root, now)
-        if prior_item is not None:
-            # A degraded fallback must never clobber a rich Brief
-            # (2026-09-02: the 12:00 slot's token-starved empty
-            # completion overwrote the 01:18 Brief with a bare fact
-            # line). Keep the Brief; refresh the facts.
-            text = prior_item.read_text(encoding="utf-8")
-            m = re.search(
-                r"^# gaius\.zndx\.org published\s*\n(.*)\Z",
-                text,
-                re.MULTILINE | re.DOTALL,
-            )
-            prior_body = (m.group(1) if m else "").strip()
-            # Keep the WHOLE prior body — brief AND the day's existing
-            # fact lines (2026-09-02 17:19: rsplit dropped the earlier
-            # slots' facts) — and append this slot's fact honestly.
-            body = (
-                f"{prior_body}\n{fact_line}\n"
-                f"_Latest slot Brief unavailable: {str(e)[:100]}_\n"
-            )
-        else:
-            body = f"{fact_line}\n\n_Brief unavailable: {str(e)[:120]}_\n"
+    except Exception as e:
+        raise RuntimeError(
+            "#AG.00000002.BRIEFFAIL publish Brief failed.\n"
+            f"  cause: {e}\n"
+            "  The prior Brief, if any, is left as it was."
+        ) from e
 
     return upsert(
         kind="note",
