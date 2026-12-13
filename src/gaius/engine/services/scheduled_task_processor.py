@@ -1037,16 +1037,13 @@ class ScheduledTaskProcessor(BaseDaemon):
                 else:
                     from gaius.flows.prospects.publish import record_availability
 
-                    try:
-                        from gaius.engine.services.agenda_emit import emit_prospects_watch
+                    from gaius.engine.services.agenda_emit import emit_prospects_watch
 
-                        emit_prospects_watch(
-                            reason=str(result.get("reason") or "no new filings"),
-                            stances=_prospects_stances(),
-                            headlines=[],
-                        )
-                    except Exception:
-                        logger.debug("prospects watch emit failed", exc_info=True)
+                    emit_prospects_watch(
+                        reason=str(result.get("reason") or "no new filings"),
+                        stances=_prospects_stances(),
+                        headlines=[],
+                    )
                     avail = record_availability(
                         reason=str(result.get("reason") or "no new filings")
                     )
@@ -1068,6 +1065,14 @@ class ScheduledTaskProcessor(BaseDaemon):
                             if e.get("symbol")
                         )
 
+                from gaius.engine.semantica_decisions import record_prospects_check
+
+                recorded = await record_prospects_check(
+                    update_recommended=bool(result.get("update_recommended")),
+                    reason=str(result.get("reason") or ""),
+                    symbols=symbols_for_update,
+                    run_id=str(task.id),
+                )
                 return {
                     "update_recommended": result.get("update_recommended", False),
                     "reason": result.get("reason", ""),
@@ -1075,6 +1080,7 @@ class ScheduledTaskProcessor(BaseDaemon):
                     "symbols_checked": len(result.get("symbols_with_new_filings", [])),
                     "symbols": symbols_for_update,
                     "availability": result.get("availability"),
+                    "semantica_decision": recorded,
                 }
             finally:
                 await service.stop()
@@ -1147,7 +1153,7 @@ class ScheduledTaskProcessor(BaseDaemon):
                 # server; this process only dials it.
                 from gaius.engine.semantica_decisions import record_prospect_outcomes
 
-                result["semantica_decision_ids"] = await record_prospect_outcomes(
+                result["semantica_decisions"] = await record_prospect_outcomes(
                     outcomes, run_id=str(task.id)
                 )
             emit_prospects_update(result)
