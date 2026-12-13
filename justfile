@@ -172,6 +172,16 @@ proto-generate:
           > "$OUT_DIR/zndx/semantica/v1/__init__.py"
         echo "✓ Generated zndx.semantica.v1 Decisions bindings"
       fi
+      if [[ -f "$ZNDX_PROTO/zndx/semantica/v1/analytics.proto" ]]; then
+        python -m grpc_tools.protoc \
+          -I="$ZNDX_PROTO" \
+          --python_out="$OUT_DIR" \
+          --grpc_python_out="$OUT_DIR" \
+          "$ZNDX_PROTO/zndx/semantica/v1/analytics.proto"
+        sed -i 's/^from zndx\.semantica\.v1 import analytics_pb2 as /from gaius.engine.generated.zndx.semantica.v1 import analytics_pb2 as /' \
+          "$OUT_DIR/zndx/semantica/v1/analytics_pb2_grpc.py"
+        echo "✓ Generated zndx.semantica.v1 Analytics bindings"
+      fi
     else
       echo "⚠ signals-protocol proto not found at $ZNDX_PROTO — skip zndx bindings"
     fi

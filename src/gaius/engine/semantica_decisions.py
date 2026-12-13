@@ -184,6 +184,14 @@ async def record_prospect_outcomes(
             verified.append(await _verify(stub, decision_id, target))
     finally:
         await channel.close()
+    if len(verified) >= 2:
+        from gaius.engine.semantica_analysis import analyze_decisions
+
+        analysis = await analyze_decisions(
+            [item["decision_id"] for item in verified], target=target
+        )
+        for item in verified:
+            item["analysis"] = analysis
     return verified
 
 

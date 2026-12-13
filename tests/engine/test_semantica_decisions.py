@@ -56,6 +56,26 @@ def test_check_records_update_or_watch() -> None:
     assert quiet.scenario == "watchlist"
 
 
+def test_analysis_keeps_only_this_batch() -> None:
+    from gaius.engine.semantica_analysis import slice_for_decisions
+
+    report = slice_for_decisions(
+        {
+            "partial": False,
+            "centrality": {
+                "centrality": {"d1": 0.4, "other": 0.9},
+                "rankings": [],
+            },
+            "community": {"communities": [["d1", "d2"], ["other"]]},
+            "connectivity": {"is_connected": False, "num_components": 2, "density": 0.1},
+        },
+        ["d1", "d2"],
+    )
+    assert report["centrality"] == [{"node": "d1", "score": 0.4}]
+    assert report["communities"] == [["d1", "d2"]]
+    assert report["connectivity"]["num_components"] == 2
+
+
 def test_a_violates_edge_refuses_the_decision() -> None:
     assert refusal("d1", True, []) is None
     message = refusal("d1", False, ["violates"])
