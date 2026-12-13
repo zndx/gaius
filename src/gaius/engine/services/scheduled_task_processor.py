@@ -1140,6 +1140,16 @@ class ScheduledTaskProcessor(BaseDaemon):
                     )
             except (OSError, ValueError):
                 logger.warning("prospects outcomes file unreadable: %s", outcomes_path)
+            outcomes = (result.get("outcomes_summary") or {}).get("outcomes") or []
+            if outcomes:
+                # The recommendation is the agent decision. It lands on
+                # Semantica before the agenda note. Semantica is the only
+                # server; this process only dials it.
+                from gaius.engine.semantica_decisions import record_prospect_outcomes
+
+                result["semantica_decision_ids"] = await record_prospect_outcomes(
+                    outcomes, run_id=str(task.id)
+                )
             emit_prospects_update(result)
             return result
 
