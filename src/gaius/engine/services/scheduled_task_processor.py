@@ -813,7 +813,7 @@ class ScheduledTaskProcessor(BaseDaemon):
     async def _register_default_handlers(self) -> None:
         """Register handlers for known task types."""
         # Import here to avoid circular imports
-        from .collection_service import CollectionService
+        from .collection_service import CollectionService, inflow_should_admit
 
         async def handle_publish_cards(task: ScheduledTask) -> dict[str, Any]:
             """Handle publish_cards task.
@@ -834,13 +834,18 @@ class ScheduledTaskProcessor(BaseDaemon):
             # from March through August.
             ready = await service.count_featured_ready()
             admitted = 0
-            if ready == 0:
+            if inflow_should_admit(
+                ready,
+                await service.featured_ready_head() if ready else None,
+                await service.public_inflow_head(),
+            ):
                 admitted = await service.admit_public_inflow(limit=max(count * 2, 6))
                 logger.info(
-                    "Featured ready was 0; admitted %s public inflow cards",
+                    "Admitted %s public inflow cards (featured ready=%s)",
                     admitted,
+                    ready,
                 )
-                if admitted == 0 and await service.count_featured_pending() == 0:
+                if ready == 0 and admitted == 0 and await service.count_featured_pending() == 0:
                     raise RuntimeError(
                         "Featured collection has no pending cards and no public "
                         "inflow URLs to admit.\n"

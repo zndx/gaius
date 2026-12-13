@@ -59,6 +59,25 @@ REQUIRED_CARD_SUMMARY = "open_weights"
 OPTIONAL_CARD_SUMMARIES = ("frontier",)
 
 
+def inflow_should_admit(
+    ready_count: int,
+    newest_ready: date | None,
+    newest_inflow: date | None,
+) -> bool:
+    """Admit public feed items when nothing is publishable, or the feed is newer.
+
+    A ready card from an earlier day must not hold the homepage there while
+    feed_check has already scored a later paper. Same-day remainder waits
+    until that day's ready cards publish, then the head falls back and the
+    next slot admits again.
+    """
+    if newest_inflow is None:
+        return ready_count == 0
+    if ready_count == 0 or newest_ready is None:
+        return True
+    return newest_inflow > newest_ready
+
+
 def current_days() -> int:
     """The surface's currency criterion, in days — ONE source of truth.
 
@@ -1006,6 +1025,54 @@ class CollectionService:
                 current_days(),
             )
         return int(n or 0)
+
+    async def featured_ready_head(self) -> date | None:
+        """Newest source_date among featured cards that can publish now."""
+        async with self._pool.acquire() as conn:
+            return await conn.fetchval(
+                """
+                SELECT max(c.source_date)
+                  FROM collections.cards c
+                  JOIN collections.collections col
+                    ON col.collection_id = c.collection_id
+                 WHERE col.featured = TRUE AND c.status = 'pending'
+                   AND c.source_date > CURRENT_DATE - $1::int
+                   AND c.image_url IS NOT NULL AND c.image_url != ''
+                   AND EXISTS (
+                       SELECT 1 FROM collections.card_summaries cs
+                        WHERE cs.card_id = c.card_id
+                          AND cs.summary_type = 'open_weights'
+                   )
+                """,
+                current_days(),
+            )
+
+    async def public_inflow_head(self) -> date | None:
+        """Newest day among feed items the admit query would take."""
+        async with self._pool.acquire() as conn:
+            ts = await conn.fetchval(
+                """
+                SELECT max(COALESCE(c.published_at, c.fetched_at))
+                  FROM content_items c
+                  JOIN feed_sources s ON s.id = c.source_id
+                 WHERE c.url ~ '^https?://'
+                   AND NOT COALESCE(c.summary_excluded, false)
+                   AND COALESCE(c.llm_quality_score, 0) >= 50
+                   AND c.fetched_at > NOW() - INTERVAL '21 days'
+                   AND COALESCE(c.published_at, c.fetched_at)
+                       > NOW() - make_interval(days => $2)
+                   AND s.name = ANY($1::text[])
+                   AND NOT EXISTS (
+                       SELECT 1 FROM collections.cards k
+                        WHERE k.source_url = c.url
+                   )
+                """,
+                ["arxiv_cs_dc", "temporal_blog", "databricks_blog"],
+                current_days(),
+            )
+        if ts is None:
+            return None
+        return ts.date() if hasattr(ts, "date") else None
 
     async def admit_public_inflow(self, limit: int = 6) -> int:
         """Create pending featured cards from public feed URLs (no KB paths).
