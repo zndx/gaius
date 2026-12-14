@@ -627,9 +627,19 @@ class OrchestratorService:
         loop.create_task(coro)
 
     async def _apply_model_order(self, order: Any) -> None:
-        for alias in getattr(order, "stop", ()) or ():
+        # Withhold the yielded baseline before it disappears. Otherwise the
+        # workload profile reports it ABSENT and the watchdog recycles the
+        # engine while vision is the process that should be serving.
+        withheld = getattr(self, "_evicted_endpoints", None)
+        stopped = [str(alias) for alias in (getattr(order, "stop", ()) or ())]
+        if isinstance(withheld, set):
+            withheld.update(stopped)
+        wp = getattr(self, "_workload_profile", None)
+        if wp is not None:
+            wp.settle(f"vision deploy withholds {','.join(stopped) or '-'}")
+        for alias in stopped:
             try:
-                await self.stop_endpoint(str(alias))
+                await self.stop_endpoint(alias)
             except Exception:
                 logger.exception("stop %s for vision deploy failed", alias)
         start = str(getattr(order, "start", "") or "")
@@ -667,6 +677,10 @@ class OrchestratorService:
                 await self.stop_endpoint(start)
             except Exception:
                 logger.exception("stop %s after vision deploy failed", start)
+        withheld = getattr(self, "_evicted_endpoints", None)
+        if isinstance(withheld, set):
+            for alias in getattr(order, "stop", ()) or ():
+                withheld.discard(str(alias))
         try:
             await self.start_endpoint("thinking")
         except Exception:
@@ -3020,7 +3034,12 @@ class OrchestratorService:
                 # Not healthy yet - check for stuck starting timeout
                 if proc.started_at:
                     elapsed = now - proc.started_at.timestamp()
-                    if elapsed > self._stuck_starting_timeout:
+                    budget = (
+                        self._vllm.startup_budget(proc)
+                        if hasattr(self._vllm, "startup_budget")
+                        else self._stuck_starting_timeout
+                    )
+                    if elapsed > budget:
                         await self._remediate_stuck_starting(alias, proc, elapsed)
                 continue
 
@@ -3192,11 +3211,14 @@ class OrchestratorService:
             status="auto_remediated",
         )
 
-        # Kill the stuck process
+        # Kill the stuck process. An own-session serve takes its workers.
         if proc.pid:
             try:
                 import signal
-                os.kill(proc.pid, signal.SIGKILL)
+                if getattr(proc, "own_session", False):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                else:
+                    os.kill(proc.pid, signal.SIGKILL)
                 logger.info(f"Killed stuck process {proc.pid} for {alias}")
             except ProcessLookupError:
                 logger.debug(f"Process {proc.pid} already gone")

@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import re
+import subprocess
 from collections import deque
 from pathlib import Path
 from dataclasses import dataclass, field
@@ -41,6 +42,126 @@ _TINYBOX_NINJA_SRC = _REPO_ROOT / "scripts" / "lib" / "tinybox-ninja.sh"
 # aborted clt_skos_label while the model was still generating.
 VLLM_HTTP_TIMEOUT = httpx.Timeout(connect=10.0, read=420.0, write=30.0, pool=30.0)
 GURU_VLLM_TIMEOUT = "#EP.00000006.VLLMTIMEOUT"
+GURU_NVRTC = "#EP.00000026.NVRTCGLIBC"
+# Bumped when the helper script changes. An older script is rewritten.
+_NVRTC_WRAPPER_MARK = "gaius-nvrtc-wrapper-3"
+_NVRTC_WRAPPER = """#!/bin/bash
+# gaius-nvrtc-wrapper-3
+# Humming ships this helper as an Ubuntu ELF. The Inkling venv's Python is a
+# Nix makeCWrapper that prefixes LD_LIBRARY_PATH with Nix libstdc++, and Torch
+# needs that library. This ELF's loader is Ubuntu's, which has no GLIBC_2.38.
+# Drop only the directories that ship libstdc++.so.6, then exec the real helper.
+cleaned=""
+IFS=':' read -ra parts <<< "${LD_LIBRARY_PATH:-}"
+for p in "${parts[@]}"; do
+  [ -n "$p" ] || continue
+  if [ -e "$p/libstdc++.so.6" ]; then
+    continue
+  fi
+  if [ -z "$cleaned" ]; then
+    cleaned="$p"
+  else
+    cleaned="$cleaned:$p"
+  fi
+done
+export LD_LIBRARY_PATH="$cleaned"
+exec "$(dirname "$0")/nvrtc_compile.elf" "$@"
+"""
+
+
+def ensure_cuda12_nvrtc_home(
+    home: Path,
+    nvrtc_so: Path,
+    include: Path,
+    nvcc: Path | None = None,
+) -> Path:
+    """A CUDA 12.9 tree Humming will pick over the system CUDA 12.4.
+
+    Humming sorts CUDA installs by minor version and compiles with the
+    winner's libnvrtc. /usr/local/cuda is 12.4, whose NVRTC drops the
+    anonymous ``reduce`` member in Humming's shared-memory union. The
+    venv's libnvrtc.so.12 is 12.9 and accepts that code. version.json
+    makes this tree sort first. Headers come from the system toolkit.
+    """
+    if not nvrtc_so.is_file():
+        raise RuntimeError(
+            f"CUDA 12.9 libnvrtc is missing ({nvrtc_so}).\n"
+            "  Humming cannot compile Inkling's Ada kernels with the system NVRTC 12.4.\n"
+            f"  Guru: {GURU_NVRTC}"
+        )
+    if not (include / "nvrtc.h").is_file():
+        raise RuntimeError(
+            f"nvrtc.h is missing ({include}).\n"
+            f"  Guru: {GURU_NVRTC}"
+        )
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "version.json").write_text(
+        json.dumps({"cuda": {"version": "12.9.1"}}) + "\n"
+    )
+    inc = home / "include"
+    if not inc.exists():
+        inc.symlink_to(include)
+    lib64 = home / "lib64"
+    lib64.mkdir(exist_ok=True)
+    for source in (nvrtc_so, nvrtc_so.parent / "libnvrtc-builtins.so.12.9"):
+        if not source.is_file():
+            continue
+        dest = lib64 / ("libnvrtc.so" if source == nvrtc_so else source.name)
+        if dest.is_symlink() or dest.exists():
+            continue
+        dest.symlink_to(source)
+    soname = lib64 / "libnvrtc.so.12"
+    if not soname.exists():
+        soname.symlink_to(nvrtc_so)
+    if nvcc is not None and nvcc.is_file():
+        bindir = home / "bin"
+        bindir.mkdir(exist_ok=True)
+        link = bindir / "nvcc"
+        if not link.exists():
+            link.symlink_to(nvcc)
+    return home
+
+
+def install_nvrtc_wrapper(binary: Path) -> None:
+    """Point Humming's nvrtc_compile at a loader-safe wrapper.
+
+    The shipped file is an Ubuntu ELF. After this returns, that path is
+    the shell wrapper and the ELF is ``nvrtc_compile.elf`` beside it.
+    A second call leaves an up-to-date wrapper in place. A humming
+    reinstall that drops a new ELF is wrapped again.
+    """
+    real = binary.with_name("nvrtc_compile.elf")
+    if binary.is_file():
+        data = binary.read_bytes()
+        if data[:4] != b"\x7fELF":
+            text = data.decode("utf-8", errors="replace")
+            if "gaius-nvrtc-wrapper-" not in text:
+                raise RuntimeError(
+                    f"{binary} is neither Humming's nvrtc ELF nor the Gaius wrapper.\n"
+                    f"  Guru: {GURU_NVRTC}"
+                )
+            if not real.is_file():
+                raise RuntimeError(
+                    f"{binary} is the wrapper but {real.name} is missing.\n"
+                    f"  Guru: {GURU_NVRTC}"
+                )
+            if _NVRTC_WRAPPER_MARK in text:
+                return
+            binary.write_text(_NVRTC_WRAPPER)
+            binary.chmod(0o755)
+            return
+        os.replace(binary, real)
+    elif not real.is_file():
+        raise RuntimeError(
+            "Humming nvrtc_compile is missing "
+            f"({binary}).\n"
+            "  Inkling on Ada calls this helper after the weights load.\n"
+            "  Install humming-kernels into the Inkling venv.\n"
+            f"  Guru: {GURU_NVRTC}"
+        )
+    binary.write_text(_NVRTC_WRAPPER)
+    binary.chmod(0o755)
+    real.chmod(0o755)
 
 
 def format_vllm_http_error(exc: BaseException) -> str:
@@ -260,6 +381,10 @@ class VLLMProcess:
     # a tools[] request on an endpoint without it, and its engine-level tool
     # parser silently eats <tool_call> markup when tools[] is absent.
     supports_tool_calls: bool = False
+
+    # Inkling is its own session so stop kills the engine-core and TP workers
+    # with the API process. Otherwise a dead engine reparents them to init.
+    own_session: bool = False
 
     @property
     def base_url(self) -> str:
@@ -658,7 +783,7 @@ class VLLMController:
             logger.warning(
                 "Endpoint %s still STARTING after %ss (pid=%s); leaving it up",
                 agent_alias,
-                self._startup_timeout,
+                self.startup_budget(proc),
                 proc.pid,
             )
         else:
@@ -748,19 +873,35 @@ class VLLMController:
 
         return proc
 
+    _INKLING_VENV = "/raid/cache/vllm-qwen4"
+    _NVRTC_REL = "lib/python3.12/site-packages/humming/_native/x86_64/nvrtc_compile"
+
+    def _uses_inkling_runtime(self, model: str) -> bool:
+        """True when this model must be the vLLM that knows inkling2_loop."""
+        if "Inkling" not in (model or ""):
+            return False
+        return os.path.isfile(f"{self._INKLING_VENV}/bin/vllm")
+
     def _binary_for(self, model: str) -> str:
         """Inkling needs the vLLM that knows the inkling2_loop architecture."""
-        if "Inkling" in (model or ""):
-            candidate = "/raid/cache/vllm-qwen4/bin/vllm"
-            if os.path.isfile(candidate):
-                return candidate
+        if self._uses_inkling_runtime(model):
+            return f"{self._INKLING_VENV}/bin/vllm"
         return self._binary
+
+    def startup_budget(self, proc: "VLLMProcess") -> float:
+        """Seconds to wait before a still-loading serve is stuck.
+
+        Inkling's TP=4 load plus Humming's first JIT exceeds the 27B budget.
+        """
+        if self._uses_inkling_runtime(proc.model):
+            return 1800.0
+        return float(self._startup_timeout)
 
     def _runtime_libs_for(self, model: str) -> str:
         """CUDA 13 libs shipped beside the Inkling vLLM. Empty for the others."""
-        if "Inkling" not in (model or ""):
+        if not self._uses_inkling_runtime(model):
             return ""
-        root = "/raid/cache/vllm-qwen4/lib/python3.12/site-packages/nvidia"
+        root = f"{self._INKLING_VENV}/lib/python3.12/site-packages/nvidia"
         libs = []
         if os.path.isdir(root):
             for name in sorted(os.listdir(root)):
@@ -768,6 +909,153 @@ class VLLMController:
                 if os.path.isdir(lib):
                     libs.append(lib)
         return ":".join(libs)
+
+    @staticmethod
+    def _nix_zlib_dir() -> str:
+        """Nix zlib for the Inkling venv's Nix loader.
+
+        Triton's libtriton needs libz. That interpreter does not search
+        Ubuntu's multiarch directory, and host libz is the wrong libc.
+        """
+        import glob
+
+        hits = sorted(glob.glob("/nix/store/*-zlib-*/lib/libz.so.1"))
+        return os.path.dirname(hits[0]) if hits else ""
+
+    def _nvrtc_binary(self) -> Path:
+        return Path(self._INKLING_VENV) / self._NVRTC_REL
+
+    def _prepare_nvrtc(self, env: dict[str, str]) -> None:
+        """Make Humming's helper runnable, then prove it.
+
+        Torch needs Nix libstdc++ on LD_LIBRARY_PATH. The venv interpreter
+        is a makeCWrapper that prefixes that directory on every exec,
+        including vLLM's spawned workers, so stripping it from the execve
+        environment does not survive. The helper is an Ubuntu ELF and dies
+        with GLIBC_2.38 if it inherits the directory. Wrap that one file.
+        """
+        install_nvrtc_wrapper(self._nvrtc_binary())
+        proc = subprocess.run(
+            [str(self._nvrtc_binary()), "--help"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        out = (proc.stdout or "") + (proc.stderr or "")
+        if proc.returncode == 0 and "Usage:" in out:
+            return
+        raise RuntimeError(
+            "Humming nvrtc_compile cannot start under the Inkling environment.\n"
+            f"  rc={proc.returncode}\n"
+            f"  {out.strip()[:800]}\n"
+            "  Nix libstdc++ on LD_LIBRARY_PATH makes the Ubuntu loader ask for GLIBC_2.38.\n"
+            "  Torch needs that library; the helper must be the wrapper that drops it.\n"
+            f"  Guru: {GURU_NVRTC}"
+        )
+
+    def _child_env(self, model: str, env: dict[str, str]) -> dict[str, str]:
+        """Environment for one vLLM child.
+
+        The stock binary is Nix Python whose cicc must not see Nix libstdc++.
+        The Inkling binary is also Nix Python. Its Triton wheel needs Nix zlib,
+        and Torch's extension modules need Nix libstdc++. The venv interpreter
+        re-prefixes that directory itself (makeCWrapper), so the child keeps
+        it. Humming's nvrtc_compile is wrapped to drop it for that exec only.
+        nvcc, if Humming calls it, is the tinybox wrapper.
+        """
+        if not self._uses_inkling_runtime(model):
+            return _tinybox_cuda_compile_env(env)
+        cleaned = dict(env)
+        front: list[str] = []
+        runtime = self._runtime_libs_for(model)
+        if runtime:
+            front.extend(p for p in runtime.split(":") if p)
+        zlib = self._nix_zlib_dir()
+        if zlib:
+            front.append(zlib)
+        existing = [p for p in cleaned.get("LD_LIBRARY_PATH", "").split(":") if p]
+        merged: list[str] = []
+        for path in front + existing:
+            if path not in merged:
+                merged.append(path)
+        cleaned["LD_LIBRARY_PATH"] = ":".join(merged)
+        bindir = f"{self._INKLING_VENV}/bin"
+        cleaned["PATH"] = bindir + ":" + cleaned.get("PATH", "")
+        cleaned["VIRTUAL_ENV"] = self._INKLING_VENV
+        # System CUDA is 12.4. Humming prefers the highest 12.x minor, and
+        # 12.4's NVRTC cannot see the anonymous `reduce` member. Offer 12.9.
+        nvcc = None
+        shadow = _ensure_tinybox_cuda_home()
+        if shadow is not None:
+            nvcc = shadow / "bin" / "nvcc"
+            cleaned["CUDACXX"] = str(nvcc)
+        home = ensure_cuda12_nvrtc_home(
+            Path(self._INKLING_VENV) / "cuda-12.9",
+            Path(self._INKLING_VENV)
+            / "lib/python3.12/site-packages/nvidia/cuda_nvrtc/lib/libnvrtc.so.12",
+            Path("/usr/local/cuda/include"),
+            nvcc if nvcc is not None and nvcc.is_file() else None,
+        )
+        cleaned["CUDA_HOME"] = str(home)
+        cleaned["CUDA_PATH"] = str(home)
+        cleaned.setdefault("TORCH_CUDA_ARCH_LIST", "8.9")
+        # vLLM 0.35 defaults the FlashInfer sampler on, then imports the
+        # package while probing. Ada uses the PyTorch sampler. 0 returns
+        # before that import. The package stays installed: Inkling's bf16
+        # linear asks is_flashinfer_autotuning(), which imports it.
+        cleaned["VLLM_USE_FLASHINFER_SAMPLER"] = "0"
+        if _HOST_GCC.is_file() and _HOST_GXX.is_file():
+            cleaned["CC"] = str(_HOST_GCC)
+            cleaned["CXX"] = str(_HOST_GXX)
+            cleaned["CUDAHOSTCXX"] = str(_HOST_GXX)
+        return cleaned
+
+    def default_serve_argv(
+        self,
+        proc: VLLMProcess,
+        ep: "EndpointConfig",
+        binary: str,
+    ) -> list[str]:
+        """argv for one vLLM serve. Inkling binds loopback and does not offload KV."""
+        gpu_mem_util = ep.gpu_memory_utilization if ep.gpu_memory_utilization else self._gpu_memory_util
+        dtype = ep.dtype if ep.dtype else self._dtype
+        inkling = self._uses_inkling_runtime(proc.model)
+        # Loopback: a remote Hermes talks to Engine/Complete, not this port.
+        cmd = [binary, "serve", proc.model]
+        if inkling:
+            cmd.extend(["--host", "127.0.0.1"])
+        cmd.extend(
+            [
+                "--port",
+                str(proc.port),
+                "--gpu-memory-utilization",
+                str(gpu_mem_util),
+                "--max-model-len",
+                str(proc.context_length),
+                "--max-num-seqs",
+                str(proc.max_num_seqs),
+                "--dtype",
+                dtype,
+            ]
+        )
+        if proc.task and proc.task != "generate":
+            cmd.extend(["--task", proc.task])
+            cmd.append("--trust-remote-code")
+        if proc.tensor_parallel > 1:
+            cmd.extend(["--tensor-parallel-size", str(proc.tensor_parallel)])
+        if ep.enforce_eager:
+            cmd.append("--enforce-eager")
+        if ep.swap_space is not None and not inkling:
+            # vLLM 0.27: --swap-space removed; CPU KV overflow is
+            # --kv-offloading-size (GiB). The Inkling serve that loads
+            # on these 4090s does not offload KV.
+            cmd.extend(["--kv-offloading-size", str(ep.swap_space)])
+        if ep.extra_args:
+            cmd.extend(ep.extra_args)
+        cmd.extend(self._extra_args)
+        return cmd
 
     async def _start_vllm_process(
         self,
@@ -791,18 +1079,18 @@ class VLLMController:
         env = os.environ.copy()
         env["CUDA_VISIBLE_DEVICES"] = gpu_str
         binary = self._binary_for(proc.model)
-        extra_libs = self._runtime_libs_for(proc.model)
-        if extra_libs:
-            env["LD_LIBRARY_PATH"] = extra_libs + ":" + env.get("LD_LIBRARY_PATH", "")
+        inkling = self._uses_inkling_runtime(proc.model)
 
         # Merge extra environment variables if provided
         if extra_env:
             env.update(extra_env)
 
-        # Tinybox multi-GPU: nvcc is CUDA 12.4. devenv injects Nix gcc 15
-        # and its libstdc++ (needs glibc 2.38). Host Ubuntu 22.04 is 2.35.
-        # JIT kernels must use host gcc-11 and must not see Nix libstdc++.
-        env = _tinybox_cuda_compile_env(env)
+        # Stock vLLM: host gcc-11, and Nix libstdc++ must not reach cicc.
+        # Inkling: Nix libstdc++ and zlib stay (Torch, Triton). CUDA 13 libs
+        # go first. The nvrtc helper is wrapped so it does not inherit them.
+        env = self._child_env(proc.model, env)
+        if inkling:
+            self._prepare_nvrtc(env)
 
         # Use custom serve_command if provided, otherwise build default
         if serve_command:
@@ -810,50 +1098,7 @@ class VLLMController:
         else:
             ep = endpoint_config or _EndpointConfig()
 
-            # Per-endpoint gpu-memory-utilization overrides global default
-            gpu_mem_util = ep.gpu_memory_utilization if ep.gpu_memory_utilization else self._gpu_memory_util
-            # Per-endpoint dtype overrides global default
-            dtype = ep.dtype if ep.dtype else self._dtype
-
-            # Build default vLLM command
-            cmd = [
-                binary,
-                "serve",
-                proc.model,
-                "--port",
-                str(proc.port),
-                "--gpu-memory-utilization",
-                str(gpu_mem_util),
-                "--max-model-len",
-                str(proc.context_length),
-                "--max-num-seqs",
-                str(proc.max_num_seqs),
-                "--dtype",
-                dtype,
-            ]
-
-            # Add task if not default (generate)
-            if proc.task and proc.task != "generate":
-                cmd.extend(["--task", proc.task])
-                # Embedding models often need trust-remote-code for custom tokenizers
-                cmd.append("--trust-remote-code")
-
-            # Add tensor parallelism if needed
-            if proc.tensor_parallel > 1:
-                cmd.extend(["--tensor-parallel-size", str(proc.tensor_parallel)])
-
-            # Per-endpoint flags from agents.conf
-            if ep.enforce_eager:
-                cmd.append("--enforce-eager")
-            if ep.swap_space is not None:
-                # vLLM 0.27: --swap-space removed; CPU KV overflow is
-                # --kv-offloading-size (GiB).
-                cmd.extend(["--kv-offloading-size", str(ep.swap_space)])
-            if ep.extra_args:
-                cmd.extend(ep.extra_args)
-
-            # Add extra args from config
-            cmd.extend(self._extra_args)
+            cmd = self.default_serve_argv(proc, ep, binary)
 
         proc.supports_tool_calls = "--enable-auto-tool-choice" in cmd
 
@@ -877,10 +1122,14 @@ class VLLMController:
                 env=env,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                # Own session so stop can signal the TP workers with the
+                # API process. The stock binary stays in the engine session.
+                start_new_session=inkling,
             )
 
             proc.process = process
             proc.pid = process.pid
+            proc.own_session = inkling
             proc.started_at = datetime.now()
 
             # Start output readers
@@ -902,7 +1151,7 @@ class VLLMController:
                 return False
 
         except FileNotFoundError:
-            logger.error(f"vLLM binary not found: {self._binary}")
+            logger.error(f"vLLM binary not found: {binary}")
             proc.recovery_attempts = 999  # Don't retry if binary missing
             return False
         except Exception as e:
@@ -940,7 +1189,13 @@ class VLLMController:
                 proc.stderr_buffer.append(decoded)
                 # Only log critical errors, not vLLM's verbose tracebacks
                 lower = decoded.lower()
-                if "cuda out of memory" in lower or "runtimeerror" in lower:
+                if (
+                    "cuda out of memory" in lower
+                    or "runtimeerror" in lower
+                    or "glibc_" in lower
+                    or "nvrtc_compile" in lower
+                    or "workerproc failed" in lower
+                ):
                     logger.error(f"[{proc.agent_alias}] {decoded}")
                 elif "unrecognized arguments" in lower or "validation error" in lower:
                     logger.error(f"[{proc.agent_alias}] {decoded}")
@@ -954,10 +1209,10 @@ class VLLMController:
         """Wait for endpoint to become healthy."""
         start = datetime.now()
 
-        while (datetime.now() - start).total_seconds() < self._startup_timeout:
+        while (datetime.now() - start).total_seconds() < self.startup_budget(proc):
             # Check if process crashed
             if proc.process and proc.process.returncode is not None:
-                tail = "\n".join(list(proc.stderr_buffer)[-20:] + list(proc.stdout_buffer)[-10:])
+                tail = "\n".join(list(proc.stderr_buffer)[-80:] + list(proc.stdout_buffer)[-20:])
                 logger.error(
                     f"vLLM process for {proc.agent_alias} exited with code "
                     f"{proc.process.returncode}\n{tail[-1200:]}"
@@ -1015,15 +1270,32 @@ class VLLMController:
             proc.status = ProcessStatus.STOPPING
             logger.info(f"Stopping endpoint {agent_alias} (PID: {proc.pid})")
 
-        # Stop process outside lock
+        # Stop process outside lock. An own-session serve (Inkling) dies
+        # with its engine-core and TP workers, so they are not reparented.
         if proc.process:
-            proc.process.terminate()
+            if proc.own_session and proc.pid:
+                import signal
+
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+            else:
+                proc.process.terminate()
 
             try:
                 await asyncio.wait_for(proc.process.wait(), timeout=timeout)
             except asyncio.TimeoutError:
                 logger.warning(f"Force killing endpoint {agent_alias}")
-                proc.process.kill()
+                if proc.own_session and proc.pid:
+                    import signal
+
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                else:
+                    proc.process.kill()
                 await proc.process.wait()
 
         async with self._lock:

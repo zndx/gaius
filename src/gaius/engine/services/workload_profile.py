@@ -97,6 +97,9 @@ class WorkloadProfilePublisher:
             return _WARMUP_D3
         if alias in {"thinking", "instruct"} or "thinking" in names:
             return _WARMUP_THINKING
+        # Inkling TP=4 plus the first Humming JIT. 90s marks a live load a miss.
+        if alias == "vision" or "vision" in names:
+            return 1800
         return _WARMUP_DEFAULT
 
     def compute_intents(self) -> list[dict]:

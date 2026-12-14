@@ -67,6 +67,9 @@ def test_apply_model_order_starts_by_alias_and_gpu_ids() -> None:
     class _Host:
         config = None
 
+        def __init__(self) -> None:
+            self._evicted_endpoints: set[str] = set()
+
         async def stop_endpoint(self, alias: str) -> bool:
             calls.append(("stop", alias))
             return True
@@ -86,12 +89,14 @@ def test_apply_model_order_starts_by_alias_and_gpu_ids() -> None:
         precision="bf16",
         tensor_parallel=4,
     )
-    asyncio.run(OrchestratorService._apply_model_order(_Host(), order))
+    host = _Host()
+    asyncio.run(OrchestratorService._apply_model_order(host, order))
     assert calls == [
         ("stop", "thinking"),
         ("tp", "vision", 4),
         ("start", "vision", (0, 1, 2, 3)),
     ]
+    assert host._evicted_endpoints == {"thinking"}
 
 
 def test_hold_uptime_is_not_a_deploy() -> None:

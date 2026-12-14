@@ -2564,6 +2564,18 @@ def main():
 
     # Load config
     config = load_config(args.config)
+    # Operator one-shot. Unset on a normal boot, so preload stays the file.
+    # GAIUS_PRELOAD_ENDPOINTS=vision boots the vision server as the intended
+    # endpoint; an empty value preloads nothing.
+    preload_override = os.environ.get("GAIUS_PRELOAD_ENDPOINTS")
+    if preload_override is not None:
+        config.startup.preload_endpoints = [
+            part.strip() for part in preload_override.split(",") if part.strip()
+        ]
+        logging.getLogger("gaius.engine").info(
+            "preload override: %s",
+            config.startup.preload_endpoints or "(none)",
+        )
 
     try:
         from gaius.flows.config import apply_metaflow_config
