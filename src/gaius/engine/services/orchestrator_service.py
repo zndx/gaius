@@ -637,31 +637,28 @@ class OrchestratorService:
             return
         tp = int(getattr(order, "tensor_parallel", 0) or 0)
         gpu_ids = list(range(tp)) if tp in (2, 4) else None
-        agent_config = self._vision_agent_config(start, tp)
+        # start_endpoint loads the agent from config itself. The activity's
+        # tensor parallel is written onto that object first. Passing a
+        # config copy as a positional argument is a TypeError.
+        self._apply_vision_parallel(start, tp)
         try:
-            await self.start_endpoint(start, agent_config, gpu_ids=gpu_ids)
+            await self.start_endpoint(start, gpu_ids=gpu_ids)
         except Exception:
             logger.exception("start %s for vision deploy failed", start)
 
-    def _vision_agent_config(self, alias: str, tensor_parallel: int):
-        """Same agent, with the activity's tensor parallel instead of the file's."""
+    def _apply_vision_parallel(self, alias: str, tensor_parallel: int) -> None:
+        """Point the configured vision agent at the activity's tensor parallel."""
         if self.config is None or tensor_parallel not in (2, 4):
-            return None
-        import copy
-
+            return
         from ..config import resolve_agent_name
 
         resolved = resolve_agent_name(alias)
         cfg = self.config.agents.get(resolved) or self.config.agents.get(alias)
         if cfg is None:
-            return None
-        cfg = copy.copy(cfg)
-        cfg.resources = copy.copy(cfg.resources)
+            return
         cfg.resources.gpus = tensor_parallel
         if cfg.endpoint is not None:
-            cfg.endpoint = copy.copy(cfg.endpoint)
             cfg.endpoint.tensor_parallel = tensor_parallel
-        return cfg
 
     async def _restore_model_order(self, order: Any) -> None:
         start = str(getattr(order, "start", "") or "")

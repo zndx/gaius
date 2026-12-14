@@ -1,5 +1,8 @@
 """A RUNNING activity can order Gaius to yield thinking and deploy vision."""
+import asyncio
+
 from gaius.engine.services.coordination import ModelOrder, model_orders
+from gaius.engine.services.orchestrator_service import OrchestratorService
 
 
 def test_vision_deploy_order_is_tp4_bf16() -> None:
@@ -56,6 +59,39 @@ def test_nvfp4_is_not_an_order() -> None:
         }
     }
     assert model_orders(view) == []
+
+
+def test_apply_model_order_starts_by_alias_and_gpu_ids() -> None:
+    calls: list[tuple] = []
+
+    class _Host:
+        config = None
+
+        async def stop_endpoint(self, alias: str) -> bool:
+            calls.append(("stop", alias))
+            return True
+
+        async def start_endpoint(self, alias: str, *, gpu_ids: list[int] | None = None):
+            calls.append(("start", alias, tuple(gpu_ids or ())))
+            return None
+
+        def _apply_vision_parallel(self, alias: str, tensor_parallel: int) -> None:
+            calls.append(("tp", alias, tensor_parallel))
+
+    order = ModelOrder(
+        activity_id="act-1",
+        stop=("thinking",),
+        start="vision",
+        model="thinkingmachines/Inkling-2-Mini",
+        precision="bf16",
+        tensor_parallel=4,
+    )
+    asyncio.run(OrchestratorService._apply_model_order(_Host(), order))
+    assert calls == [
+        ("stop", "thinking"),
+        ("tp", "vision", 4),
+        ("start", "vision", (0, 1, 2, 3)),
+    ]
 
 
 def test_hold_uptime_is_not_a_deploy() -> None:
