@@ -748,6 +748,27 @@ class VLLMController:
 
         return proc
 
+    def _binary_for(self, model: str) -> str:
+        """Inkling needs the vLLM that knows the inkling2_loop architecture."""
+        if "Inkling" in (model or ""):
+            candidate = "/raid/cache/vllm-qwen4/bin/vllm"
+            if os.path.isfile(candidate):
+                return candidate
+        return self._binary
+
+    def _runtime_libs_for(self, model: str) -> str:
+        """CUDA 13 libs shipped beside the Inkling vLLM. Empty for the others."""
+        if "Inkling" not in (model or ""):
+            return ""
+        root = "/raid/cache/vllm-qwen4/lib/python3.12/site-packages/nvidia"
+        libs = []
+        if os.path.isdir(root):
+            for name in sorted(os.listdir(root)):
+                lib = os.path.join(root, name, "lib")
+                if os.path.isdir(lib):
+                    libs.append(lib)
+        return ":".join(libs)
+
     async def _start_vllm_process(
         self,
         proc: VLLMProcess,
@@ -769,6 +790,10 @@ class VLLMController:
         gpu_str = ",".join(str(g) for g in proc.gpu_ids)
         env = os.environ.copy()
         env["CUDA_VISIBLE_DEVICES"] = gpu_str
+        binary = self._binary_for(proc.model)
+        extra_libs = self._runtime_libs_for(proc.model)
+        if extra_libs:
+            env["LD_LIBRARY_PATH"] = extra_libs + ":" + env.get("LD_LIBRARY_PATH", "")
 
         # Merge extra environment variables if provided
         if extra_env:
@@ -792,7 +817,7 @@ class VLLMController:
 
             # Build default vLLM command
             cmd = [
-                self._binary,
+                binary,
                 "serve",
                 proc.model,
                 "--port",
