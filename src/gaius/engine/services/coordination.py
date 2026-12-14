@@ -171,6 +171,7 @@ RPC_TIMEOUT_S = 15.0
 
 PROJECT = "gaius"
 POSTURE_HOLD_UPTIME = "hold-uptime"
+POSTURE_DEPLOY = "deploy"
 # Signals writes the same posture for kind `decisions`. Gaius sends it on
 # the declare so a Signals process that has not yet loaded the stamp still
 # broadcasts the handover. Light and heavy are the claims, not precludes.
@@ -279,6 +280,66 @@ def dict_to_proto(d: dict[str, Any]) -> Any:
 
 
 # ── pure view logic ──────────────────────────────────────────────────────────
+@dataclass(frozen=True)
+class ModelOrder:
+    """One Signals-mediated swap: stop these endpoints, start ``start``."""
+
+    activity_id: str
+    stop: tuple[str, ...]
+    start: str
+    model: str
+    precision: str
+    tensor_parallel: int
+
+
+def model_orders(view: dict[str, dict[str, Any]], project: str = PROJECT) -> list[ModelOrder]:
+    """RUNNING activities that yield an endpoint and deploy another.
+
+    ``gaius.endpoint.thinking=yield`` plus ``gaius.endpoint.vision=deploy``
+    is the AgentRTC vision swap. NVFP4 is ignored. Tensor parallel is 2 or 4.
+    """
+    prefix = f"{project}."
+    endpoint = prefix + "endpoint."
+    out: list[ModelOrder] = []
+    for aid, activity in view.items():
+        if activity.get("state") != "running":
+            continue
+        postures = {str(k): str(v) for k, v in (activity.get("postures") or {}).items()}
+        yields = tuple(
+            key[len(endpoint):]
+            for key, val in postures.items()
+            if key.startswith(endpoint) and val == POSTURE_YIELD and key[len(endpoint):]
+        )
+        deploys = [
+            key[len(endpoint):]
+            for key, val in postures.items()
+            if key.startswith(endpoint) and val == POSTURE_DEPLOY and key[len(endpoint):]
+        ]
+        if not deploys:
+            continue
+        precision = postures.get(f"{prefix}vision.precision", "bf16").strip().lower()
+        if precision in {"nvfp4", "fp4"}:
+            logger.warning("coordination: refusing NVFP4 vision deploy on activity %s", aid)
+            continue
+        try:
+            tp = int(postures.get(f"{prefix}vision.tensor_parallel", "4"))
+        except ValueError:
+            tp = 4
+        if tp not in (2, 4):
+            tp = 4
+        out.append(
+            ModelOrder(
+                activity_id=str(aid),
+                stop=yields,
+                start=deploys[0],
+                model=postures.get(f"{prefix}vision.model", ""),
+                precision=precision,
+                tensor_parallel=tp,
+            )
+        )
+    return out
+
+
 def hold_aliases(view: dict[str, dict[str, Any]], project: str = PROJECT) -> dict[str, str]:
     """alias → activity_id for every RUNNING activity holding one of OUR endpoints."""
     prefix = f"{project}.endpoint."
@@ -851,6 +912,28 @@ class CoordinationWatcher:
                 self._cede(alias, self.view.activities[aid])
         for a, transition in transitions:
             self._publish(a, transition, by_activity.get(str(a.get("activity_id") or ""), []), at_ns)
+        self._reconcile_models()
+
+    def _reconcile_models(self) -> None:
+        """Apply or undo a vision deploy carried on a RUNNING activity."""
+        wanted = {order.activity_id: order for order in model_orders(self.view.activities, self.project)}
+        applied: dict[str, ModelOrder] = getattr(self, "_model_orders", {})
+        for aid, order in list(applied.items()):
+            if aid in wanted:
+                continue
+            fn = getattr(self.orchestrator, "restore_model_order", None)
+            if callable(fn):
+                fn(order)
+            applied.pop(aid, None)
+        for aid, order in wanted.items():
+            if applied.get(aid) == order:
+                continue
+            fn = getattr(self.orchestrator, "apply_model_order", None)
+            if not callable(fn):
+                continue
+            fn(order)
+            applied[aid] = order
+        self._model_orders = applied
 
     def _cede(self, alias: str, a: dict[str, Any]) -> None:
         aid = str(a.get("activity_id") or "")

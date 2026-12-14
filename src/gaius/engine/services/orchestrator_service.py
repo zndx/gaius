@@ -597,6 +597,84 @@ class OrchestratorService:
             if wp is not None:
                 wp.settle(f"ceded {alias} to {kind or 'activity'} {activity_id}")
 
+    def apply_model_order(self, order: Any) -> None:
+        """Stop the yielded endpoint and start the deployed one. Signals asked."""
+        logger.info(
+            "vision deploy activity=%s stop=%s start=%s tp=%s precision=%s model=%s",
+            getattr(order, "activity_id", ""),
+            getattr(order, "stop", ()),
+            getattr(order, "start", ""),
+            getattr(order, "tensor_parallel", ""),
+            getattr(order, "precision", ""),
+            getattr(order, "model", ""),
+        )
+        self._schedule_model_order(self._apply_model_order(order))
+
+    def restore_model_order(self, order: Any) -> None:
+        """The activity ended. Stop vision and bring thinking back."""
+        logger.info(
+            "vision deploy ended; restoring thinking (activity %s)",
+            getattr(order, "activity_id", ""),
+        )
+        self._schedule_model_order(self._restore_model_order(order))
+
+    def _schedule_model_order(self, coro: Any) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            coro.close()
+            return
+        loop.create_task(coro)
+
+    async def _apply_model_order(self, order: Any) -> None:
+        for alias in getattr(order, "stop", ()) or ():
+            try:
+                await self.stop_endpoint(str(alias))
+            except Exception:
+                logger.exception("stop %s for vision deploy failed", alias)
+        start = str(getattr(order, "start", "") or "")
+        if not start:
+            return
+        tp = int(getattr(order, "tensor_parallel", 0) or 0)
+        gpu_ids = list(range(tp)) if tp in (2, 4) else None
+        agent_config = self._vision_agent_config(start, tp)
+        try:
+            await self.start_endpoint(start, agent_config, gpu_ids=gpu_ids)
+        except Exception:
+            logger.exception("start %s for vision deploy failed", start)
+
+    def _vision_agent_config(self, alias: str, tensor_parallel: int):
+        """Same agent, with the activity's tensor parallel instead of the file's."""
+        if self.config is None or tensor_parallel not in (2, 4):
+            return None
+        import copy
+
+        from ..config import resolve_agent_name
+
+        resolved = resolve_agent_name(alias)
+        cfg = self.config.agents.get(resolved) or self.config.agents.get(alias)
+        if cfg is None:
+            return None
+        cfg = copy.copy(cfg)
+        cfg.resources = copy.copy(cfg.resources)
+        cfg.resources.gpus = tensor_parallel
+        if cfg.endpoint is not None:
+            cfg.endpoint = copy.copy(cfg.endpoint)
+            cfg.endpoint.tensor_parallel = tensor_parallel
+        return cfg
+
+    async def _restore_model_order(self, order: Any) -> None:
+        start = str(getattr(order, "start", "") or "")
+        if start:
+            try:
+                await self.stop_endpoint(start)
+            except Exception:
+                logger.exception("stop %s after vision deploy failed", start)
+        try:
+            await self.start_endpoint("thinking")
+        except Exception:
+            logger.exception("restore thinking after vision deploy failed")
+
     def restore_endpoint(self, alias: str, *, activity_id: str = "") -> bool:
         """Undo ``cede_endpoint`` (the Activity ended). Returns True if a cession was lifted."""
         rec = self._ceded.get(alias)
