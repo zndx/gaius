@@ -1514,6 +1514,15 @@ class ScheduledTaskProcessor(BaseDaemon):
 
         self.register_handler("impala_krb_renew", handle_impala_krb_renew)
 
+        async def handle_disk_reclaim(task: ScheduledTask) -> dict[str, Any]:
+            from gaius.engine.services.disk_reclaim import reclaim_disk
+
+            result = await asyncio.to_thread(reclaim_disk)
+            result["task_id"] = str(task.id)
+            return result
+
+        self.register_handler("disk_reclaim", handle_disk_reclaim)
+
         async def handle_objective_verify(task: ScheduledTask) -> dict[str, Any]:
             """Verify declared objectives (all, or payload {"objective": name}).
 

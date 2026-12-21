@@ -1,0 +1,7 @@
+[Unit]
+Description=Reclaim root disk (Nix GC and uv cache)
+Documentation=file:///home/rch/local/src/zndx/gaius/docs/notes/2026-12-21/032500_disk_reclaim.md
+
+[Service]
+Type=oneshot
+ExecStart=/home/rch/local/src/zndx/gaius/scripts/disk_reclaim.sh

@@ -783,6 +783,8 @@ class CoordinationWatcher:
                 # 8h cron. One late slot is still inside the 24h ticket;
                 # flag before that ticket expires.
                 "impala_krb_renew": 18 * 3600,
+                # 12h cron. One late slot is still before the root disk fills.
+                "disk_reclaim": 20 * 3600,
             }.get(tt, max(int(entry.horizon_s) * 3, 8 * 3600))
             age = None if last is None else (now - last).total_seconds()
             if last is None or (age is not None and age > limit_s):

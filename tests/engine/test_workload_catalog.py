@@ -134,6 +134,7 @@ AIRFLOW_ENABLED = {
     "ambient_synthesis", "fmp_roll",
     "theta_cycle",
     "impala_krb_renew",
+    "disk_reclaim",
 }
 
 

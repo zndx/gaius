@@ -357,6 +357,21 @@ WORKLOAD_CATALOG: tuple[WorkloadEntry, ...] = (
         airflow_dag_id="gaius_impala_krb_renew",
         pg_cron_active=False,
     ),
+    # Root disk. Kubelet DiskPressure unschedules Airflow, so this class
+    # has to run on the host. Twice a day, before the store fills the node.
+    WorkloadEntry(
+        kind="disk_reclaim",
+        task_type="disk_reclaim",
+        payload={},
+        cron="40 4,16 * * *",
+        singleton=True,
+        runner=RUNNER_TASK,
+        horizon_s=H1,
+        description="nix-collect-garbage and uv cache clean on the host root disk",
+        enabled=True,
+        airflow_dag_id="gaius_disk_reclaim",
+        pg_cron_active=False,
+    ),
 )
 
 _BY_KIND: dict[str, WorkloadEntry] = {e.kind: e for e in WORKLOAD_CATALOG}
