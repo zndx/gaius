@@ -166,10 +166,6 @@ proto-generate:
         sed -i 's/^from zndx\.semantica\.v1 import decisions_pb2 as /from gaius.engine.generated.zndx.semantica.v1 import decisions_pb2 as /' \
           "$OUT_DIR/zndx/semantica/v1/decisions_pb2_grpc.py"
         mkdir -p "$OUT_DIR/zndx/semantica/v1"
-        printf '%s\n' '"""Generated bindings for zndx.semantica.v1 (signals-protocol)."""' \
-          'from . import decisions_pb2, decisions_pb2_grpc' \
-          '__all__ = ["decisions_pb2", "decisions_pb2_grpc"]' \
-          > "$OUT_DIR/zndx/semantica/v1/__init__.py"
         echo "✓ Generated zndx.semantica.v1 Decisions bindings"
       fi
       if [[ -f "$ZNDX_PROTO/zndx/semantica/v1/analytics.proto" ]]; then
@@ -181,6 +177,28 @@ proto-generate:
         sed -i 's/^from zndx\.semantica\.v1 import analytics_pb2 as /from gaius.engine.generated.zndx.semantica.v1 import analytics_pb2 as /' \
           "$OUT_DIR/zndx/semantica/v1/analytics_pb2_grpc.py"
         echo "✓ Generated zndx.semantica.v1 Analytics bindings"
+      fi
+      if [[ -f "$OUT_DIR/zndx/semantica/v1/decisions_pb2.py" ]]; then
+        printf '%s\n' '"""Generated bindings for zndx.semantica.v1 (signals-protocol)."""' \
+          'from . import analytics_pb2, analytics_pb2_grpc, decisions_pb2, decisions_pb2_grpc' \
+          '__all__ = ["analytics_pb2", "analytics_pb2_grpc", "decisions_pb2", "decisions_pb2_grpc"]' \
+          > "$OUT_DIR/zndx/semantica/v1/__init__.py"
+      fi
+      if [[ -f "$ZNDX_PROTO/zndx/foundry/v1/foundry.proto" ]]; then
+        echo "Source:  $ZNDX_PROTO/zndx/foundry/v1/foundry.proto"
+        python -m grpc_tools.protoc \
+          -I="$ZNDX_PROTO" \
+          --python_out="$OUT_DIR" \
+          --grpc_python_out="$OUT_DIR" \
+          "$ZNDX_PROTO/zndx/foundry/v1/foundry.proto"
+        sed -i 's/^from zndx\.foundry\.v1 import foundry_pb2 as /from gaius.engine.generated.zndx.foundry.v1 import foundry_pb2 as /' \
+          "$OUT_DIR/zndx/foundry/v1/foundry_pb2_grpc.py"
+        mkdir -p "$OUT_DIR/zndx/foundry/v1"
+        printf '%s\n' '"""Generated bindings for zndx.foundry.v1 (signals-protocol)."""' \
+          'from . import foundry_pb2, foundry_pb2_grpc' \
+          '__all__ = ["foundry_pb2", "foundry_pb2_grpc"]' \
+          > "$OUT_DIR/zndx/foundry/v1/__init__.py"
+        echo "✓ Generated zndx.foundry.v1 bindings"
       fi
     else
       echo "⚠ signals-protocol proto not found at $ZNDX_PROTO — skip zndx bindings"
@@ -357,7 +375,10 @@ rebuild:
          "$ROOT/src/gaius/engine/proto/gaius_service.proto" \
       || src_newer_than \
          "$ROOT/src/gaius/engine/generated/zndx/engine/v1/engine_pb2.py" \
-         "$ROOT/external/signals-protocol/proto/zndx/engine/v1/engine.proto"; then
+         "$ROOT/external/signals-protocol/proto/zndx/engine/v1/engine.proto" \
+      || src_newer_than \
+         "$ROOT/src/gaius/engine/generated/zndx/foundry/v1/foundry_pb2.py" \
+         "$ROOT/external/signals-protocol/proto/zndx/foundry/v1/foundry.proto"; then
       echo "rebuild: proto sources newer than stubs"
       just proto-generate
     else
