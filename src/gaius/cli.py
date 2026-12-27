@@ -346,6 +346,8 @@ class GaiusCLI:
                 # Article Curation - KB article research and publication pipeline
                 elif command == "article" or command == "art":
                     result["data"] = self._run_async(self._cmd_article(args))
+                elif command == "ir-eval":
+                    result["data"] = self._run_async(self._cmd_ir_eval(args))
                 # Rendering - Blender card visualization via engine workload
                 elif command == "render":
                     result["data"] = self._run_async(self._cmd_render(args))
@@ -1411,6 +1413,7 @@ class GaiusCLI:
                 "research [cmd]": "Deep research (status, stop, or <query>)",
                 "research-eval <topic>": "Research + evaluate with frontier model",
                 "eval <path>": "Evaluate a Zettelkasten note",
+                "ir-eval": "gRPC IR suite over bookmarks, FMP notes, and buffer zettels",
                 "eval-stats": "Show aggregate evaluation statistics",
                 "technique [name]": "Set or show optillm technique",
                 "kb <subcommand>": "KB operations (list, read, search, sync [--dry-run])",
@@ -14869,6 +14872,20 @@ Examples:
             f"{len(results['unmatched_local'])} local without Grok"
         )
         return results
+
+    async def _cmd_ir_eval(self, args: str) -> dict:
+        """Score the KB IR suite over gRPC and publish the report.
+
+        /ir-eval
+        /ir-eval --no-publish
+        """
+        from gaius.ir.runner import run_suite
+
+        parts = args.split()
+        unknown = [part for part in parts if part != "--no-publish"]
+        if unknown:
+            return {"error": "usage: /ir-eval [--no-publish]"}
+        return await run_suite(publish="--no-publish" not in parts)
 
     async def _cmd_article(self, args: str) -> dict:
         """Article Curation - KB article research and publication pipeline.

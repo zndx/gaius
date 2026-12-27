@@ -5099,12 +5099,14 @@ class ArticleStatusResponse(_message.Message):
     def __init__(self, success: bool = ..., running: bool = ..., current_run_id: _Optional[str] = ..., current_step: _Optional[str] = ..., articles_pending: _Optional[int] = ..., articles: _Optional[_Iterable[_Union[ArticleInfo, _Mapping]]] = ..., recent_curations: _Optional[_Iterable[_Union[CurationRunInfo, _Mapping]]] = ..., total_cards_pending: _Optional[int] = ..., total_cards_published: _Optional[int] = ..., error: _Optional[str] = ...) -> None: ...
 
 class ArticleNewRequest(_message.Message):
-    __slots__ = ("slug", "title")
+    __slots__ = ("slug", "title", "body")
     SLUG_FIELD_NUMBER: _ClassVar[int]
     TITLE_FIELD_NUMBER: _ClassVar[int]
+    BODY_FIELD_NUMBER: _ClassVar[int]
     slug: str
     title: str
-    def __init__(self, slug: _Optional[str] = ..., title: _Optional[str] = ...) -> None: ...
+    body: str
+    def __init__(self, slug: _Optional[str] = ..., title: _Optional[str] = ..., body: _Optional[str] = ...) -> None: ...
 
 class ArticleNewResponse(_message.Message):
     __slots__ = ("success", "slug", "title", "kb_path", "article_id", "collection_id", "message", "error")

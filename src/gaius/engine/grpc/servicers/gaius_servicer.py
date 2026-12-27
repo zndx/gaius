@@ -9384,6 +9384,7 @@ class GaiusServicer(GaiusServiceServicer):
             result = await service.create_article(
                 slug=request.slug,
                 title=request.title or "",
+                body=request.body or "",
             )
 
             return ArticleNewResponse(

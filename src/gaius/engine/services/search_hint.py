@@ -5,7 +5,9 @@ and Brave. No model. AgentRTC interrupts use that path so a voice lookup
 stays off local heavy inference.
 
 ``answer`` spawns the configured ACP harness. The harness reads the KB
-through its tools. This module does not call Engine/Complete.
+through its tools. When the query selects one live prospects row, the
+harness writes that row to a scratch zettel before it cites. This module
+does not call Engine/Complete and does not write the zettel body.
 
 Empty hits plus ``note`` is honest (no key, no matches, harness down).
 """
@@ -104,7 +106,7 @@ async def collect_search(
     q = " ".join((query or "").split())
     kind = (stream or "all").strip().lower() or "all"
     if kind == "answer":
-        return await collect_kb_answer(query, ask=answer_ask)
+        return await collect_kb_answer(query, ask=answer_ask, services=services)
     if kind in BUFFER_STREAMS:
         return await collect_buffer(services, stream=kind, limit=limit)
     if kind not in ("kb", "web", "all"):

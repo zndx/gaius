@@ -4080,6 +4080,7 @@ class GrpcEngineClient:
             request = ArticleNewRequest(
                 slug=params.get("slug", ""),
                 title=params.get("title", ""),
+                body=params.get("body", ""),
             )
             response = await self._stub.ArticleNew(request, timeout=timeout)
             return MessageToDict(response, preserving_proto_field_name=True)
@@ -4099,7 +4100,12 @@ class GrpcEngineClient:
         response = await self._stub.ArticleStatus(request)
         return response
 
-    async def ArticleNew(self, slug: str, title: str = "") -> ArticleNewResponse:
+    async def ArticleNew(
+        self,
+        slug: str,
+        title: str = "",
+        body: str = "",
+    ) -> ArticleNewResponse:
         """Create new article via gRPC.
 
         Architecture compliance: Client -> gRPC -> Engine -> KB filesystem
@@ -4108,11 +4114,12 @@ class GrpcEngineClient:
         Args:
             slug: URL-friendly identifier
             title: Display title (defaults to slug if not provided)
+            body: Article body. Empty leaves the curation placeholder.
 
         Returns:
             ArticleNewResponse with created article info
         """
-        request = ArticleNewRequest(slug=slug, title=title)
+        request = ArticleNewRequest(slug=slug, title=title, body=body)
         response = await self._stub.ArticleNew(request)
         return response
 

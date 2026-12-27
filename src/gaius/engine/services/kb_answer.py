@@ -15,6 +15,8 @@ import json
 import os
 import re
 from collections.abc import Awaitable, Callable
+from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 INLINE_NOTE_BYTES = 48 * 1024
@@ -168,6 +170,14 @@ def map_citations(prose: str, citations: list[Any]) -> list[dict[str, Any]]:
     return hits
 
 
+def _pool_from_services(services: Any | None) -> Any | None:
+    pool = getattr(services, "db_pool", None)
+    if pool is not None:
+        return pool
+    cog = getattr(services, "cognition_service", None)
+    return getattr(cog, "_db_pool", None) if cog is not None else None
+
+
 async def _default_ask(prompt: str) -> str:
     """Spawn the configured search harness. Prompt timeout stays unset.
 
@@ -189,14 +199,25 @@ async def collect_kb_answer(
     query: str,
     *,
     ask: Callable[[str], Awaitable[str]] | None = None,
+    services: Any | None = None,
+    pool: Any | None = None,
+    kb_root: Path | None = None,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
     """Brave-shaped KB answer. ``ask`` injects the harness for tests.
 
+    When a pool is present and exactly one live prospects row contains
+    the query, the harness is asked to write that row as a scratch
+    zettel before the citation prompt. Tests that inject ``ask`` and
+    pass no pool stay on the single citation call.
+
     ``ACPConnectionError`` becomes an empty hit list and an honest note.
     The search RPC does not abort, and nothing falls through to another
-    harness or to Engine/Complete.
+    harness or to Engine/Complete. A missing zettel is a note, not a
+    synthesized hit.
     """
     from gaius.acp.client import ACPConnectionError
+    from gaius.ir.buffer_zettel import materialize_buffer_note
 
     q = " ".join((query or "").split())
     out: dict[str, Any] = {
@@ -210,15 +231,35 @@ async def collect_kb_answer(
     if not q:
         out["note"] = "empty query"
         return out
+    ask_fn = ask or _default_ask
+    notes: list[str] = []
+    live_pool = pool if pool is not None else _pool_from_services(services)
+    root = kb_root
+    if live_pool is not None and root is None:
+        from gaius.engine.services.agenda_notes import kb_root_from_env
+
+        root = kb_root_from_env()
+    if live_pool is not None and root is not None:
+        try:
+            fragment = await materialize_buffer_note(
+                live_pool, q, root, ask_fn, now=now
+            )
+        except ACPConnectionError as exc:
+            out["note"] = str(exc)
+            return out
+        if fragment:
+            notes.append(fragment)
     try:
-        raw = await (ask or _default_ask)(answer_prompt(q))
+        raw = await ask_fn(answer_prompt(q))
     except ACPConnectionError as exc:
-        out["note"] = str(exc)
+        notes.append(str(exc))
+        out["note"] = "; ".join(notes)
         return out
     prose, citations = parse_harness_reply(raw)
     hits = map_citations(prose, citations)
     out["answer"] = prose
     out["hits"] = hits
     if not hits:
-        out["note"] = "no citations"
+        notes.append("no citations")
+    out["note"] = "; ".join(notes)
     return out

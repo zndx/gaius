@@ -3373,6 +3373,7 @@ message ArticleStatusResponse {
 message ArticleNewRequest {
   string slug = 1;                            // URL-friendly identifier
   string title = 2;                           // Display title (defaults to title-cased slug)
+  string body = 3;                            // Optional article body. Replaces the curation placeholder. Frontmatter and the title heading stay.
 }
 
 message ArticleNewResponse {
