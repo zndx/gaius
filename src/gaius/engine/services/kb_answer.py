@@ -104,41 +104,61 @@ def answer_prompt(query: str) -> str:
         "Cite only paths under archive/, current/, or scratch/ that exist. "
         "Do not invent paths, and do not paste note bodies into the answer.\n"
         "Write the answer as prose. End with one fenced json block and "
-        "nothing after it. At most 8 citations. Each object has path, title, "
-        "snippet, start, and end. start and end are character offsets of "
-        "that citation in the prose.\n"
+        "nothing after it. The block is a json array of citation objects, "
+        "or an object whose citations field is that array. At most 8. "
+        "Each object has path, title, snippet, start, and end. start and "
+        "end are character offsets of that citation in the prose.\n"
         "\n"
         f"Question:\n{query}\n"
     )
 
 
+def _citation_list(value: Any) -> list[Any] | None:
+    """A citation list from either shape the harness writes.
+
+    prime-agent ends the turn with a json array of citation objects.
+    An object with a citations field is the other accepted shape.
+    A bare object that itself has a path is one citation.
+    """
+    if isinstance(value, dict):
+        cites = value.get("citations")
+        if isinstance(cites, list):
+            return cites
+        if value.get("path") or value.get("url"):
+            return [value]
+        return None
+    if isinstance(value, list) and all(isinstance(item, dict) for item in value):
+        return value
+    return None
+
+
+def _decode_citation_value(text: str) -> Any | None:
+    """The first JSON array or object in text. An array wins over an inner object."""
+    starts = [pos for pos in (text.find("["), text.find("{")) if pos >= 0]
+    if not starts:
+        return None
+    try:
+        value, _end = json.JSONDecoder().raw_decode(text[min(starts):])
+    except json.JSONDecodeError:
+        return None
+    return value
+
+
 def parse_harness_reply(raw: str) -> tuple[str, list[dict[str, Any]]]:
     """Prose before the last valid citation fence, and that fence's citations."""
     text = raw or ""
-    chosen: tuple[int, list[dict[str, Any]]] | None = None
+    chosen: tuple[int, list[Any]] | None = None
     for match in _FENCE_OPEN.finditer(text):
-        rest = text[match.end():]
-        brace = rest.find("{")
-        if brace < 0:
-            continue
-        try:
-            obj, _end = json.JSONDecoder().raw_decode(rest[brace:])
-        except json.JSONDecodeError:
-            continue
-        cites = obj.get("citations") if isinstance(obj, dict) else None
-        if isinstance(cites, list):
+        value = _decode_citation_value(text[match.end():])
+        cites = _citation_list(value)
+        if cites is not None:
             chosen = (match.start(), cites)
     if chosen is not None:
         return text[: chosen[0]].strip(), chosen[1]
     stripped = text.strip()
-    if stripped.startswith("{"):
-        try:
-            obj = json.loads(stripped)
-        except json.JSONDecodeError:
-            obj = None
-        cites = obj.get("citations") if isinstance(obj, dict) else None
-        if isinstance(cites, list):
-            return "", cites
+    cites = _citation_list(_decode_citation_value(stripped))
+    if cites is not None and stripped[:1] in "[{":
+        return "", cites
     return stripped, []
 
 

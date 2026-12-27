@@ -39,6 +39,32 @@ def test_prompt_does_not_name_a_weight():
     assert "Inkling" not in text
 
 
+def test_fenced_citation_array_is_kept_and_trailing_text_is_not_prose():
+    """prime-agent writes a bare array, then a chart footer can follow the fence."""
+    raw = """\
+The phrase is in the week file.
+
+```json
+[
+  {
+    "path": "current/bookmarks/papers/2026-W07_papers.md",
+    "title": "Papers — Week 2026-W07 X Bookmarks",
+    "snippet": "Introducing Agent World Model",
+    "start": 0,
+    "end": 10
+  }
+]
+```
+
+_Chart for GAIUS unavailable — ohlc symbol is an infra token, not a ticker._
+"""
+    prose, cites = parse_harness_reply(raw)
+    assert prose == "The phrase is in the week file."
+    assert "Chart" not in prose
+    assert cites[0]["path"] == _PAPERS
+    assert cites[0]["snippet"] == "Introducing Agent World Model"
+
+
 def test_last_citation_fence_wins():
     raw = """\
 First fence is an example.
