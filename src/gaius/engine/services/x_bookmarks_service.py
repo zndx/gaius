@@ -370,7 +370,11 @@ class XBookmarksService:
                 verifier,
             )
 
-        logger.info(f"OAuth auth URL generated, state={state[:8]}...")
+        logger.info(
+            "OAuth auth URL generated app=%s state=%s...",
+            self.oauth_client.config.app,
+            state[:8],
+        )
         return url, state, verifier
 
     async def complete_auth(self, code: str, verifier: str | None = None) -> dict[str, Any]:

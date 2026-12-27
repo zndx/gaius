@@ -17,6 +17,7 @@ Guru Meditation Codes:
 
 import base64
 import hashlib
+import logging
 import secrets
 import urllib.parse
 from dataclasses import dataclass
@@ -25,6 +26,8 @@ from typing import Any
 
 import asyncpg
 import httpx
+
+logger = logging.getLogger(__name__)
 
 # Current X API hosts. Authorization codes expire 30 seconds after the
 # user approves them, so the caller must exchange immediately.
@@ -50,39 +53,124 @@ class XOAuthConfig:
     client_secret: str | None  # Optional for public clients
     redirect_uri: str
     scopes: list[str]
+    app: str = "legacy"  # "legacy" (X_CLIENT_ID) or "xapi" (X_API_CLIENT_ID)
 
     @classmethod
     def from_env(cls) -> "XOAuthConfig":
         """Load configuration from HOCON config.
 
         Config paths (resolved from env vars at config-load time):
-        - x_bookmarks.client_id: OAuth 2.0 Client ID (required)
-        - x_bookmarks.client_secret: OAuth 2.0 Client Secret (required for confidential clients)
+        - x_bookmarks.oauth_app: "legacy" or "xapi" (optional)
+        - x_bookmarks.client_id: legacy OAuth 2.0 Client ID
+        - x_bookmarks.client_secret: legacy OAuth 2.0 Client Secret
+        - x_bookmarks.xapi_client_id: X API app OAuth 2.0 Client ID
+        - x_bookmarks.xapi_client_secret: X API app OAuth 2.0 Client Secret
         - x_bookmarks.callback_url: Callback URL
+
+        An unset oauth_app uses xapi when its client id is set, otherwise
+        legacy. The API key, consumer key, and app-only bearer are not
+        client ids.
         """
         from gaius.core.config import get_config
 
         cfg = get_config()
         raw = cfg._raw
         xb = raw.get("gaius.x_bookmarks", {}) if raw else {}
-
-        client_id = xb.get("client_id", "") if xb else ""
-        if not client_id:
-            raise XOAuthError(
-                "X_CLIENT_ID not configured.\n"
-                "  Get credentials at: https://developer.x.com/en/portal/dashboard\n"
-                "  Set X_CLIENT_ID env var or x_bookmarks.client_id in config",
-                guru_code="#XB.00000003.NOCLIENT",
-            )
-
-        client_secret = xb.get("client_secret", "") if xb else ""
+        app, client_id, client_secret = _select_oauth_client(xb or {})
 
         return cls(
             client_id=client_id,
             client_secret=client_secret or None,
-            redirect_uri=xb.get("callback_url", "https://gaius.zndx.org/x-callback") if xb else "https://gaius.zndx.org/x-callback",
+            redirect_uri=(
+                xb.get("callback_url", "https://gaius.zndx.org/x-callback")
+                if xb
+                else "https://gaius.zndx.org/x-callback"
+            ),
             scopes=["bookmark.read", "users.read", "tweet.read", "offline.access"],
+            app=app,
         )
+
+
+def _select_oauth_client(xb: Any) -> tuple[str, str, str]:
+    """Pick the OAuth 2.0 client pair for the bookmarks grant.
+
+    Returns:
+        (app name, client id, client secret). The secret may be empty
+        for a public client.
+
+    Raises:
+        XOAuthError: The selected app has no OAuth 2.0 client id, or the
+            app name is not legacy or xapi.
+    """
+    requested = str(xb.get("oauth_app", "") or "").strip().lower()
+    legacy_id = str(xb.get("client_id", "") or "").strip()
+    legacy_secret = str(xb.get("client_secret", "") or "").strip()
+    xapi_id = str(xb.get("xapi_client_id", "") or "").strip()
+    xapi_secret = str(xb.get("xapi_client_secret", "") or "").strip()
+
+    if requested == "xapi":
+        app = "xapi"
+    elif requested == "legacy":
+        app = "legacy"
+    elif requested == "":
+        app = "xapi" if xapi_id else "legacy"
+    else:
+        raise XOAuthError(
+            "X_BOOKMARKS_APP must be legacy or xapi.\n"
+            f"  Got: {requested}",
+            guru_code="#XB.00000003.NOCLIENT",
+        )
+
+    if app == "xapi":
+        client_id, client_secret, missing = xapi_id, xapi_secret, "X_API_CLIENT_ID"
+    else:
+        client_id, client_secret, missing = legacy_id, legacy_secret, "X_CLIENT_ID"
+
+    if not client_id:
+        raise XOAuthError(
+            f"OAuth app {app} has no client id.\n"
+            f"  Set {missing}.\n"
+            "  The API key, consumer key, and bearer token are not OAuth 2.0 client ids.\n"
+            "  Get the Client ID from the app's Keys and tokens page.",
+            guru_code="#XB.00000003.NOCLIENT",
+        )
+
+    return app, client_id, client_secret
+
+
+def _token_request(
+    config: XOAuthConfig, fields: dict[str, str]
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Build a token-endpoint body and headers.
+
+    A confidential client authenticates with Basic and omits client_id
+    from the body. A public client sends client_id in the body and no
+    Authorization header.
+    """
+    headers = {"Content-Type": "application/x-www-form-urlencoded"}
+    data = dict(fields)
+    if config.client_secret:
+        auth_string = f"{config.client_id}:{config.client_secret}"
+        auth_b64 = base64.b64encode(auth_string.encode()).decode()
+        headers["Authorization"] = f"Basic {auth_b64}"
+    else:
+        data["client_id"] = config.client_id
+    return data, headers
+
+
+def _x_error_fields(response: httpx.Response) -> tuple[str, str]:
+    """Return (error code, description) from a token-endpoint response."""
+    description = response.text
+    code = ""
+    if response.content:
+        try:
+            payload = response.json()
+        except Exception:
+            payload = None
+        if isinstance(payload, dict):
+            code = str(payload.get("error") or "")
+            description = str(payload.get("error_description") or description)
+    return code, description
 
 
 @dataclass
@@ -141,6 +229,8 @@ def get_authorization_url(state: str, config: XOAuthConfig | None = None) -> tup
     if config is None:
         config = XOAuthConfig.from_env()
 
+    logger.info("X OAuth authorize URL for app=%s", config.app)
+
     code_verifier, code_challenge = generate_pkce_pair()
 
     params = {
@@ -177,21 +267,15 @@ async def exchange_code_for_token(
     if config is None:
         config = XOAuthConfig.from_env()
 
-    data = {
-        "code": code,
-        "grant_type": "authorization_code",
-        "client_id": config.client_id,
-        "redirect_uri": config.redirect_uri,
-        "code_verifier": verifier,
-    }
-
-    headers = {"Content-Type": "application/x-www-form-urlencoded"}
-
-    # Add Basic auth if client_secret is available
-    if config.client_secret:
-        auth_string = f"{config.client_id}:{config.client_secret}"
-        auth_b64 = base64.b64encode(auth_string.encode()).decode()
-        headers["Authorization"] = f"Basic {auth_b64}"
+    data, headers = _token_request(
+        config,
+        {
+            "code": code,
+            "grant_type": "authorization_code",
+            "redirect_uri": config.redirect_uri,
+            "code_verifier": verifier,
+        },
+    )
 
     async with httpx.AsyncClient() as client:
         response = await client.post(
@@ -202,9 +286,14 @@ async def exchange_code_for_token(
         )
 
         if response.status_code != 200:
-            error_data = response.json() if response.content else {}
+            x_error, description = _x_error_fields(response)
+            logger.error(
+                "X OAuth token exchange failed app=%s error=%s",
+                config.app,
+                x_error or "unknown",
+            )
             raise XOAuthError(
-                f"Token exchange failed: {error_data.get('error_description', response.text)}",
+                f"Token exchange failed for app={config.app}: {description}",
                 guru_code="#XB.00000005.APIERROR",
             )
 
@@ -229,18 +318,13 @@ async def refresh_access_token(
     if config is None:
         config = XOAuthConfig.from_env()
 
-    data = {
-        "refresh_token": refresh_token,
-        "grant_type": "refresh_token",
-        "client_id": config.client_id,
-    }
-
-    headers = {"Content-Type": "application/x-www-form-urlencoded"}
-
-    if config.client_secret:
-        auth_string = f"{config.client_id}:{config.client_secret}"
-        auth_b64 = base64.b64encode(auth_string.encode()).decode()
-        headers["Authorization"] = f"Basic {auth_b64}"
+    data, headers = _token_request(
+        config,
+        {
+            "refresh_token": refresh_token,
+            "grant_type": "refresh_token",
+        },
+    )
 
     async with httpx.AsyncClient() as client:
         response = await client.post(
@@ -251,9 +335,14 @@ async def refresh_access_token(
         )
 
         if response.status_code != 200:
-            error_data = response.json() if response.content else {}
+            x_error, description = _x_error_fields(response)
+            logger.error(
+                "X OAuth token refresh failed app=%s error=%s",
+                config.app,
+                x_error or "unknown",
+            )
             raise XOAuthError(
-                f"Token refresh failed: {error_data.get('error_description', response.text)}",
+                f"Token refresh failed for app={config.app}: {description}",
                 guru_code="#XB.00000002.TOKENEXP",
             )
 

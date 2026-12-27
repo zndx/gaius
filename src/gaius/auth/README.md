@@ -121,9 +121,12 @@ tokens = await ensure_valid_token(pool, user_id)
 
 | Variable | Required | Description |
 |----------|----------|-------------|
-| `X_CLIENT_ID` | Yes | OAuth 2.0 Client ID from X Developer Portal |
-| `X_CLIENT_SECRET` | Yes* | OAuth 2.0 Client Secret (*for confidential clients) |
-| `X_REDIRECT_URI` | No | Callback URL (default: `https://gaius.zndx.org/x-callback`) |
+| `X_BOOKMARKS_APP` | No | `legacy` or `xapi`. Unset uses `xapi` when `X_API_CLIENT_ID` is set, otherwise `legacy`. |
+| `X_CLIENT_ID` | For `legacy` | OAuth 2.0 Client ID of the Twitter-API app |
+| `X_CLIENT_SECRET` | For a confidential `legacy` client | OAuth 2.0 Client Secret |
+| `X_API_CLIENT_ID` | For `xapi` | OAuth 2.0 Client ID of the X API app. Not the API key or bearer token. |
+| `X_API_CLIENT_SECRET` | For a confidential `xapi` client | OAuth 2.0 Client Secret of the X API app |
+| `X_CALLBACK_URL` | No | Callback URL (default in config, overridden to `https://gaius.zndx.org/x-callback`) |
 
 ### Database Schema
 
@@ -165,6 +168,7 @@ class XOAuthConfig:
     client_secret: str | None
     redirect_uri: str
     scopes: list[str]
+    app: str = "legacy"
 
     @classmethod
     def from_env(cls) -> "XOAuthConfig": ...
@@ -246,7 +250,7 @@ submodules: [x_oauth]
 depends: [asyncpg, httpx]
 dependents: [engine.services.x_bookmarks_service]
 config_keys: []
-env_vars: [X_CLIENT_ID, X_CLIENT_SECRET, X_REDIRECT_URI]
+env_vars: [X_BOOKMARKS_APP, X_CLIENT_ID, X_CLIENT_SECRET, X_API_CLIENT_ID, X_API_CLIENT_SECRET, X_CALLBACK_URL]
 grpc_services: []
 call_paths:
   auth_flow: cli.x_bookmarks_auth→XBookmarksService.get_auth_url→XOAuthClient.get_auth_url→generate_pkce_pair
