@@ -4,6 +4,7 @@ Exposes full Gaius capabilities to MCP clients:
 
 **KB Operations**
 - search_kb, read_kb, create_kb, update_kb, delete_kb, list_kb
+- search_buffer, read_buffer (live prospects rows; read-only)
 
 **Inference**
 - ask_local: Query local LLM via optillm
@@ -410,6 +411,90 @@ def create_server() -> "FastMCP":
             "entries": result["entries"],
             "total": len(result["entries"]),
         }, indent=2)
+
+    @server.tool()
+    async def search_buffer(query: str, limit: int = 3) -> str:
+        """Read live prospects buffer rows whose text contains the query.
+
+        Read-only. This does not write a knowledge-base file. A row id is
+        not a citable path. Write a scratch zettel with create_kb only
+        when the answer uses the row.
+
+        Args:
+            query: Literal phrase. Shorter than 12 characters is refused.
+            limit: At most 3 rows.
+        """
+        import asyncpg
+
+        from .core.config import get_database_url
+        from gaius.ir.buffer_read import search_live_prospects
+
+        try:
+            conn = await asyncpg.connect(get_database_url())
+        except Exception as exc:
+            return json.dumps({
+                "error": (
+                    f"buffer read failed: {exc}\n"
+                    "  Guru: #DB.00000001.CONNFAIL\n"
+                    "  Try: /health fix postgres"
+                ),
+                "results": [],
+                "total": 0,
+            })
+        try:
+            payload = await search_live_prospects(conn, query, limit)
+        except Exception as exc:
+            payload = {
+                "error": (
+                    f"buffer read failed: {exc}\n"
+                    "  Guru: #DB.00000001.CONNFAIL\n"
+                    "  Try: /health fix postgres"
+                ),
+                "results": [],
+                "total": 0,
+            }
+        finally:
+            await conn.close()
+        return json.dumps(payload, indent=2)
+
+    @server.tool()
+    async def read_buffer(buffer_id: str) -> str:
+        """Read one live prospects buffer row by id.
+
+        Read-only. The body is the row text. Cite a scratch zettel, not
+        this id, when the answer uses the row.
+
+        Args:
+            buffer_id: UUID of a live prospects row.
+        """
+        import asyncpg
+
+        from .core.config import get_database_url
+        from gaius.ir.buffer_read import read_live_prospect
+
+        try:
+            conn = await asyncpg.connect(get_database_url())
+        except Exception as exc:
+            return json.dumps({
+                "error": (
+                    f"buffer read failed: {exc}\n"
+                    "  Guru: #DB.00000001.CONNFAIL\n"
+                    "  Try: /health fix postgres"
+                ),
+            })
+        try:
+            payload = await read_live_prospect(conn, buffer_id)
+        except Exception as exc:
+            payload = {
+                "error": (
+                    f"buffer read failed: {exc}\n"
+                    "  Guru: #DB.00000001.CONNFAIL\n"
+                    "  Try: /health fix postgres"
+                ),
+            }
+        finally:
+            await conn.close()
+        return json.dumps(payload, indent=2)
 
     # --- RASE Objective Verification ---
 

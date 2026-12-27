@@ -72,26 +72,6 @@
       "contains": "a87a1166-61ea-4161-9527-97321f138cd5",
       "roots": ["scratch"],
       "order": ["kb", "answer"]
-    },
-    {
-      "id": "buf-content",
-      "family": "buffer",
-      "query": "Is the AI trade losing its dominance",
-      "contains": "Is the AI trade losing its dominance",
-      "buffer_id": "11f9146a-d75c-4385-b462-61337ce32c80",
-      "role": "content",
-      "buffer": "prospects",
-      "order": ["answer", "kb"]
-    },
-    {
-      "id": "buf-summary",
-      "family": "buffer",
-      "query": "Dec 4, 2026, Dec 11, 2026, and Dec 13, 2026",
-      "contains": "Dec 4, 2026, Dec 11, 2026, and Dec 13, 2026",
-      "buffer_id": "b21fbeb3-f6a8-444a-b7e7-5d34a5d1d371",
-      "role": "summary",
-      "buffer": "prospects",
-      "order": ["answer", "kb"]
     }
   ]
 }

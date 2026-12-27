@@ -76,6 +76,9 @@ ACP_INFERENCE_IDLE_TIMEOUT_S = 7200
 # plus Nautilus escalations.
 JUDGE_CONSULTS_PER_DAY = 24
 RUBRIC_JUDGMENTS_PER_DAY = 24
+# One IR run asks Overwatch to name live buffer topics. The cap stops a
+# retry loop from turning that into a subscription storm.
+BUFFER_SUITE_ADAPTS_PER_DAY = 8
 
 # Outer net for one multi-turn ACP incorporation session (progress
 # doctrine: a net for a dead lane, never a deadline). Matches the

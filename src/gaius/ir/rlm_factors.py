@@ -13,6 +13,8 @@ from pathlib import Path
 TOOL_NAMES = (
     "search_kb",
     "read_kb",
+    "search_buffer",
+    "read_buffer",
     "create_kb",
     "update_kb",
     "rlm.bash",

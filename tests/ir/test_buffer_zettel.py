@@ -1,4 +1,4 @@
-"""The harness writes the zettel. The engine checks it."""
+"""The harness writes the zettel only when the response uses the buffer."""
 from __future__ import annotations
 
 import json
@@ -11,12 +11,11 @@ from gaius.acp.client import ACPConnectionError
 from gaius.engine.services.kb_answer import collect_kb_answer
 from gaius.ir.buffer_zettel import (
     GURU_NOZETTEL,
+    GURU_UNWARRANTED,
     BufferMatch,
     file_matches,
     like_literal,
-    materialize_buffer_note,
     render_note,
-    select_live_prospect,
     write_prompt,
 )
 from gaius.ir.report import render_report
@@ -25,9 +24,10 @@ _WHEN = datetime(2026, 12, 27, 15, 4, 5)
 _MATCH = BufferMatch(
     id="11f9146a-d75c-4385-b462-61337ce32c80",
     role="content",
-    content="Is the AI trade losing its dominance in this blurb",
+    content="Is the AI trade losing its dominance in this blurb and the rest of the row stays verbatim for the zettel body check",
     source_url="https://example.test/watch",
 )
+_REL = "scratch/2026-12-27/150405_fmp_content_11f9146a.md"
 
 
 class _Conn:
@@ -35,10 +35,24 @@ class _Conn:
         self.rows = rows
         self.calls = 0
 
-    async def fetch(self, _sql, pattern):
+    async def fetch(self, sql, *args):
         self.calls += 1
-        self.pattern = pattern
+        if "strpos" in sql:
+            prose = args[0]
+            return [
+                row
+                for row in self.rows
+                if len(row["content"]) >= 80 and row["content"][:80] in prose
+            ]
         return self.rows
+
+    async def fetchrow(self, _sql, *args):
+        self.calls += 1
+        ident = str(args[0]) if args else ""
+        for row in self.rows:
+            if str(row["id"]) == ident:
+                return row
+        return None
 
 
 class _Pool:
@@ -58,13 +72,23 @@ class _Pool:
         return _Ctx()
 
 
-def _extract(prompt: str, buffer_id: str) -> tuple[Path, str]:
-    token = buffer_id.replace("-", "")
-    begin = f"----- BEGIN GAIUS BUFFER NOTE {token} -----"
-    end = f"----- END GAIUS BUFFER NOTE {token} -----"
-    document = prompt.split(begin + "\n", 1)[1].split("\n" + end, 1)[0]
-    path = Path(prompt.split("Absolute path: ", 1)[1].split("\n", 1)[0].strip())
-    return path, document
+def _row(match: BufferMatch = _MATCH) -> dict:
+    return {
+        "id": match.id,
+        "role": match.role,
+        "content": match.content,
+        "source_url": match.source_url,
+    }
+
+
+def _load(root: Path):
+    def load(path: str):
+        file = root / path
+        if not file.is_file():
+            return None
+        return path, file.read_text(encoding="utf-8")
+
+    return load
 
 
 def test_note_bytes_keep_the_row_and_do_not_name_a_weight():
@@ -84,42 +108,48 @@ def test_summary_that_drops_the_body_does_not_match():
 
 
 @pytest.mark.asyncio
-async def test_short_query_does_not_touch_the_buffer():
-    pool = _Pool([{"id": _MATCH.id, "role": "content", "content": "x", "source_url": ""}])
+async def test_short_answer_does_not_touch_the_buffer(tmp_path: Path):
+    pool = _Pool([_row()])
 
     async def ask(prompt: str):
+        assert "search_buffer" in prompt
+        assert "do not write a zettel" in prompt
         assert "BEGIN GAIUS BUFFER NOTE" not in prompt
         return "```json\n{\"citations\":[]}\n```"
 
-    assert await select_live_prospect(pool, "SharpaWave") is None
-    assert pool.conn.calls == 0
-    out = await collect_kb_answer("SharpaWave", ask=ask, pool=pool, kb_root=Path("/tmp"))
+    out = await collect_kb_answer(
+        "SharpaWave", ask=ask, pool=pool, kb_root=tmp_path, now=_WHEN
+    )
     assert "buffer zettel" not in out["note"]
+    assert GURU_UNWARRANTED not in out["note"]
     assert pool.conn.calls == 0
+    assert list(tmp_path.rglob("*.md")) == []
 
 
 @pytest.mark.asyncio
-async def test_engine_asks_the_harness_to_write_and_does_not_write_the_body(tmp_path: Path):
-    pool = _Pool(
-        [
-            {
-                "id": _MATCH.id,
-                "role": _MATCH.role,
-                "content": _MATCH.content,
-                "source_url": _MATCH.source_url,
-            }
-        ]
-    )
+async def test_cited_zettel_is_the_reference_and_the_engine_does_not_write_the_body(
+    tmp_path: Path, monkeypatch
+):
+    pool = _Pool([_row()])
     calls: list[str] = []
+    monkeypatch.setattr(
+        "gaius.engine.services.kb_answer._load_note", _load(tmp_path)
+    )
 
     async def ask(prompt: str):
         calls.append(prompt)
-        if "BEGIN GAIUS BUFFER NOTE" not in prompt:
-            return "No note yet.\n```json\n{\"citations\":[]}\n```"
-        path, document = _extract(prompt, _MATCH.id)
-        assert not path.exists()
-        path.write_text(document, encoding="utf-8")
-        return "wrote"
+        dest = tmp_path / _REL
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        assert not dest.exists()
+        dest.write_text(render_note(_MATCH), encoding="utf-8")
+        return (
+            "The buffer row is on the scratch note.\n"
+            "```json\n"
+            "{\"citations\":[{\"path\":\"" + _REL + "\","
+            "\"title\":\"AI trade\",\"snippet\":\"dominance\","
+            "\"start\":0,\"end\":3}]}\n"
+            "```"
+        )
 
     out = await collect_kb_answer(
         _MATCH.content,
@@ -128,52 +158,37 @@ async def test_engine_asks_the_harness_to_write_and_does_not_write_the_body(tmp_
         kb_root=tmp_path,
         now=_WHEN,
     )
-    assert len(calls) == 2
-    assert "BEGIN GAIUS BUFFER NOTE" in calls[0]
-    assert "Question:" in calls[1]
-    rel = "scratch/2026-12-27/150405_fmp_content_11f9146a.md"
-    text = (tmp_path / rel).read_text(encoding="utf-8")
-    assert _MATCH.content in text
-    assert f"buffer zettel: {rel}" in out["note"]
+    assert len(calls) == 1
+    assert "BEGIN GAIUS BUFFER NOTE" not in calls[0]
+    text = (tmp_path / _REL).read_text(encoding="utf-8")
+    assert text == render_note(_MATCH)
+    assert f"buffer zettel: {_REL}" in out["note"]
+    assert out["hits"][0]["url"] == _REL
     ledger = json.loads((tmp_path / ".buffer-zettels.json").read_text(encoding="utf-8"))
-    assert ledger[_MATCH.id]["path"] == rel
-    assert ledger[_MATCH.id]["deviation"] is False
+    assert ledger[_MATCH.id]["path"] == _REL
 
     async def answer_only(prompt: str):
         calls.append(prompt)
         assert "BEGIN GAIUS BUFFER NOTE" not in prompt
-        return "again\n```json\n{\"citations\":[]}\n```"
+        return "Bookmark only.\n```json\n{\"citations\":[]}\n```"
 
     again = await collect_kb_answer(
-        _MATCH.content,
+        "SharpaWave",
         ask=answer_only,
         pool=pool,
         kb_root=tmp_path,
-        now=_WHEN,
+        now=datetime(2099, 1, 1, 0, 0, 0),
     )
-    assert f"buffer zettel: {rel}" in again["note"]
-    assert calls[-1].startswith("Answer a knowledge-base") or "Question:" in calls[-1]
+    assert "buffer zettel" not in again["note"]
+    assert len(list(tmp_path.rglob("*.md"))) == 1
 
 
 @pytest.mark.asyncio
-async def test_missing_zettel_is_not_invented(tmp_path: Path):
-    pool = _Pool(
-        [
-            {
-                "id": _MATCH.id,
-                "role": _MATCH.role,
-                "content": _MATCH.content,
-                "source_url": "",
-            }
-        ]
-    )
+async def test_quoted_buffer_without_a_zettel_is_not_invented(tmp_path: Path):
+    pool = _Pool([_row()])
 
-    async def ask(prompt: str):
-        if "BEGIN GAIUS BUFFER NOTE" in prompt:
-            assigned, _document = _extract(prompt, _MATCH.id)
-            assert not assigned.exists()
-            return "declined"
-        return "```json\n{\"citations\":[]}\n```"
+    async def ask(_prompt: str):
+        return _MATCH.content + "\n```json\n{\"citations\":[]}\n```"
 
     out = await collect_kb_answer(
         _MATCH.content,
@@ -184,71 +199,35 @@ async def test_missing_zettel_is_not_invented(tmp_path: Path):
     )
     assert GURU_NOZETTEL in out["note"]
     assert out["hits"] == []
-    assert list((tmp_path / "scratch").rglob("*.md")) == []
-
-
-@pytest.mark.asyncio
-async def test_deviation_path_in_the_same_day_is_accepted(tmp_path: Path):
-    pool = _Pool(
-        [
-            {
-                "id": _MATCH.id,
-                "role": _MATCH.role,
-                "content": _MATCH.content,
-                "source_url": "",
-            }
-        ]
-    )
-
-    async def ask(prompt: str):
-        if "BEGIN GAIUS BUFFER NOTE" in prompt:
-            _assigned, document = _extract(prompt, _MATCH.id)
-            other = tmp_path / "scratch/2026-12-27/150405_elsewhere.md"
-            other.parent.mkdir(parents=True, exist_ok=True)
-            other.write_text(document, encoding="utf-8")
-            return "elsewhere"
-        return "```json\n{\"citations\":[]}\n```"
-
-    note = await materialize_buffer_note(
-        pool, _MATCH.content, tmp_path, ask, now=_WHEN
-    )
-    assert "150405_elsewhere.md" in note
-    assert "(deviation)" in note
-
-
-@pytest.mark.asyncio
-async def test_ambiguous_rows_do_not_write(tmp_path: Path):
-    row = {
-        "id": _MATCH.id,
-        "role": "content",
-        "content": _MATCH.content,
-        "source_url": "",
-    }
-    pool = _Pool([row, {**row, "id": "b21fbeb3-f6a8-444a-b7e7-5d34a5d1d371"}])
-
-    async def ask(prompt: str):
-        assert "BEGIN GAIUS BUFFER NOTE" not in prompt
-        return "```json\n{\"citations\":[]}\n```"
-
-    out = await collect_kb_answer(
-        _MATCH.content, ask=ask, pool=pool, kb_root=tmp_path
-    )
-    assert "not written" in out["note"]
+    assert list(tmp_path.rglob("*.md")) == []
     assert not (tmp_path / ".buffer-zettels.json").exists()
 
 
 @pytest.mark.asyncio
-async def test_harness_down_on_the_write_skips_the_citation_prompt(tmp_path: Path):
-    pool = _Pool(
-        [
-            {
-                "id": _MATCH.id,
-                "role": _MATCH.role,
-                "content": _MATCH.content,
-                "source_url": "",
-            }
-        ]
+async def test_uncited_zettel_is_unwarranted(tmp_path: Path):
+    pool = _Pool([_row()])
+
+    async def ask(_prompt: str):
+        dest = tmp_path / _REL
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(render_note(_MATCH), encoding="utf-8")
+        return "No buffer in this answer.\n```json\n{\"citations\":[]}\n```"
+
+    out = await collect_kb_answer(
+        "SharpaWave",
+        ask=ask,
+        pool=pool,
+        kb_root=tmp_path,
+        now=_WHEN,
     )
+    assert GURU_UNWARRANTED in out["note"]
+    assert out["hits"] == []
+    assert (tmp_path / _REL).is_file()
+
+
+@pytest.mark.asyncio
+async def test_harness_down_writes_nothing(tmp_path: Path):
+    pool = _Pool([_row()])
     seen: list[str] = []
 
     async def ask(prompt: str):
@@ -261,6 +240,7 @@ async def test_harness_down_on_the_write_skips_the_citation_prompt(tmp_path: Pat
     assert len(seen) == 1
     assert "prime-agent down" in out["note"]
     assert out["hits"] == []
+    assert list(tmp_path.rglob("*.md")) == []
 
 
 def test_report_names_the_workflow_and_not_a_weight():
@@ -269,6 +249,19 @@ def test_report_names_the_workflow_and_not_a_weight():
         "macro": {
             "kb": {"ndcg@10": 0.0, "mrr@10": 0.0, "recall@5": 0.0},
             "answer": {"ndcg@10": 1.0, "mrr@10": 1.0, "recall@5": 1.0},
+        },
+        "buffer_adapt": {
+            "ok": True,
+            "status": "verdict",
+            "error": "",
+            "topics": [
+                {
+                    "id": "buf-content",
+                    "role": "content",
+                    "buffer_id": _MATCH.id,
+                    "query": "Is the AI trade losing its dominance",
+                }
+            ],
         },
         "topics": [
             {
@@ -301,7 +294,11 @@ def test_report_names_the_workflow_and_not_a_weight():
     body = render_report(payload)
     assert "nDCG@10" in body
     assert "prime-agent" in body
+    assert "Overwatch" in body
     assert "rlm.spawn" in body
-    assert "#IR.00000001.NOZETTEL" in body
+    assert "search_buffer" in body
+    assert GURU_NOZETTEL in body
+    assert GURU_UNWARRANTED in body
+    assert "two turns" not in body
     assert "Qwen" not in body
     assert "Inkling" not in body

@@ -33,8 +33,8 @@ def _metric_table(topics: list[dict[str, Any]]) -> str:
 
 def _rlm_table(topics: list[dict[str, Any]]) -> str:
     lines = [
-        "| Topic | Wall s | Transcripts | search_kb | read_kb | rlm.bash | rlm.spawn | rlm.host_request | Snippet support | Children | Socket |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | --- |",
+        "| Topic | Wall s | Transcripts | search_kb | read_kb | search_buffer | create_kb | rlm.bash | rlm.spawn | rlm.host_request | Snippet support | Children | Socket |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | --- |",
     ]
     for topic in topics:
         trial = topic["arms"].get("answer")
@@ -54,12 +54,14 @@ def _rlm_table(topics: list[dict[str, Any]]) -> str:
             return str(tools.get(name, 0))
 
         lines.append(
-            "| {id} | {wall} | {files} | {sk} | {rk} | {bash} | {spawn} | {host} | {support} | {kids} | {sock} |".format(
+            "| {id} | {wall} | {files} | {sk} | {rk} | {sb} | {ck} | {bash} | {spawn} | {host} | {support} | {kids} | {sock} |".format(
                 id=topic["id"],
                 wall=_fmt(float(factors.get("wall_s") or trial.get("wall_s") or 0)),
                 files=factors.get("transcripts", "unknown"),
                 sk=tool("search_kb"),
                 rk=tool("read_kb"),
+                sb=tool("search_buffer"),
+                ck=tool("create_kb"),
                 bash=tool("rlm.bash"),
                 spawn=tool("rlm.spawn"),
                 host=tool("rlm.host_request"),
@@ -69,6 +71,20 @@ def _rlm_table(topics: list[dict[str, Any]]) -> str:
             )
         )
     return "\n".join(lines)
+
+
+def _adapt_line(adapt: dict[str, Any]) -> str:
+    named = adapt.get("topics") or []
+    shown = ", ".join(
+        f"`{topic.get('id')}` {topic.get('role')} `{topic.get('buffer_id')}`"
+        for topic in named
+    ) or "(none)"
+    error = adapt.get("error") or "(none)"
+    status = adapt.get("status") or ""
+    return (
+        f"Overwatch status: `{status}`. Ok: {adapt.get('ok')}. "
+        f"Topics: {shown}. Error: {error}."
+    )
 
 
 def render_report(payload: dict[str, Any]) -> str:
@@ -95,32 +111,35 @@ def render_report(payload: dict[str, Any]) -> str:
         "Three FMP note topics judge markdown zettels. LLY (`synthetic GIC withdrawal`) and XOM (`funding growth in the Permian and Guyana`) have many dated copies under `scratch/` plus `current/prospects/*/synthesis.md`. All of those copies are relevant.",
         "A `prospect.base` blob is FMP content and is not a retrieval unit. A hit on it scores 0.",
         "The sitrep topic judges the one scratch note whose correlation id is `a87a1166-61ea-4161-9527-97321f138cd5`.",
-        "Two buffer topics judge live `prospects` rows (`compacted_at` is null): one `content` row and one `summary` row.",
-        "The qrel key is the buffer id, not a clocked filename.",
+        "Buffer topics are adapted at the start of the run by Overwatch (subscription grok) from a catalog of live `prospects` rows (`compacted_at` is null): one `content` row and one `summary` row when both are present.",
+        "The qrel key is the buffer id Overwatch named, not a clocked filename and not a frozen id.",
         "A hit counts only when the path is under `scratch/` and the note's `buffer_id` is that row.",
         "A topic whose only evidence is a dump of `buffer_entries` fails.",
+        "When Overwatch is unavailable the buffer family fails closed (`#OW.00000001.JUDGEDOWN`). prime-agent does not invent the topics.",
         "",
         "## Workflow",
         "",
         "Every trial is one `zndx.engine.v1.Engine/ServerQuery` on the local engine, kind SEARCH.",
         "The client sends `query`, `stream`, and `limit`. It does not call the search function in-process.",
         "`stream=kb` is the lexical baseline. It does not call a model. Markdown under the knowledge base is ranked by title-token coverage, then an exact phrase, then `current/` ahead of `scratch/`, then body-token coverage. Published cards that share tokens are placed ahead of notes. The engine returns at most 8 hits, so ranks 9 and 10 are empty and nDCG@10 is computed on that shorter list.",
-        "`stream=answer` spawns prime-agent with `--mode acp --provider gaius --model thinking`. The capability token is the local heavy profile on the Engine/Complete facade. The harness reads the knowledge base through MCP `search_kb` and `read_kb`. The reply must end with one fenced JSON citation list. The parser keeps the last fence. A path is returned only when the note exists under `archive/`, `current/`, or `scratch/`.",
-        "There is no web arm and no second harness. A deadline is a recorded error and a zero score. The outer deadline for one agent turn is `max(420, max_tokens // 8 + 180)` seconds from the agent-turn token budget. A buffer answer does two turns inside one RPC, so that trial's deadline is twice one turn.",
+        "`stream=answer` spawns prime-agent with `--mode acp --provider gaius --model thinking`. The capability token is the local heavy profile on the Engine/Complete facade. prime-agent executes the IR task. It reads notes through MCP `search_kb` and `read_kb`, and live buffer rows through `search_buffer` and `read_buffer`. The reply must end with one fenced JSON citation list. The parser keeps the last fence. A path is returned only when the note exists under `archive/`, `current/`, or `scratch/`.",
+        "There is no web arm and no second harness. A deadline is a recorded error and a zero score. The outer deadline for one agent turn is `max(420, max_tokens // 8 + 180)` seconds from the agent-turn token budget. A buffer answer is that one turn.",
         "`stream=fmp` is not an arm. It is the CPU buffer glance and it ignores the query.",
         "",
         "## Buffer zettel and RLM",
         "",
-        "A buffer row is not itself a knowledge-base path. Retrieval needs a scratch zettel, `scratch/<date>/<HHMMSS>_fmp_<role>_<id>.md`.",
-        "On `stream=answer`, when the whole query is at least 12 characters and exactly one live prospects row contains it, the engine assigns that path and calls prime-agent.",
-        "The write prompt carries the absolute path, the knowledge-base path, and the exact bytes: frontmatter (`buffer_id`, `buffer`, `role`, `source_url`) plus the row text, not a summary.",
-        "prime-agent writes the file with its own tools. The engine does not write the body. If the assigned path is missing, the engine accepts another file in that day's scratch directory that carries the same row, and records the deviation. If nothing matches, the trial notes `#IR.00000001.NOZETTEL` and does not invent a hit.",
-        "The same buffer id reuses the ledger path on a later answer. The ledger is `.buffer-zettels.json` at the knowledge-base root, so lexical search does not treat it as a note.",
-        "The citation prompt is a second ACP session. It is the normal answer prompt. It does not name the path the write just created. The harness has to find the note.",
-        "The isolated prime-agent home persists across those sessions, so a skill or memory left by the write can affect the citation turn. That is an RLM factor, not a second score.",
+        "A buffer row is not itself a knowledge-base path. The durable reference is a scratch zettel, `scratch/<date>/<HHMMSS>_fmp_<role>_<id>.md`, with frontmatter `buffer_id`, `buffer: prospects`, and `role`, and the row text after the frontmatter.",
+        "prime-agent reads live rows with `search_buffer` and `read_buffer`. Those tools do not write a file. When the IR response uses buffer content, the same turn writes the zettel with `create_kb` and the citation list carries that path. When the response does not use buffer content, prime-agent writes no zettel.",
+        "The engine checks a cited zettel after the reply. The file's `buffer_id` must be a live prospects row and the body must contain that row's text. The engine does not write the note body. A missing or mismatched file is `#IR.00000001.NOZETTEL` and is not turned into a hit. A zettel written during the turn that the response does not use is `#IR.00000002.UNWARRANTED`.",
+        "An accepted path is recorded in `.buffer-zettels.json` at the knowledge-base root, so lexical search does not treat the ledger as a note.",
+        "The isolated prime-agent home persists across trials, so a skill or memory left by one answer can affect the next. That is an RLM factor, not a second score.",
         "RLM here is the harness kernel: model-generated Python and commands run as the engine user. It is not a sandbox. `rlm.spawn` returns when the child is admitted, and that child calls the same local facade, so one answer can fan out. `rlm.bash` and `rlm.host_request` are the other kernel tools. Factory heartbeats stay off unless the model starts them. Tool counts below are substring counts in session files written during the trial. No new session file means the count is unknown.",
         "After the RPC returns, the runner records whether a `prime-agent --mode acp` process or the isolated daemon socket is still there. A child left alive is reported and not killed.",
         "Buffer topics run `answer` before `kb`, so the lexical arm can see the note the harness just wrote. Bookmark and FMP-note arms do not depend on each other.",
+        "",
+        "## Buffer adaptation",
+        "",
+        _adapt_line(payload.get("buffer_adapt") or {}),
         "",
         "## Scores",
         "",

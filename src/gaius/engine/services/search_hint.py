@@ -5,8 +5,9 @@ and Brave. No model. AgentRTC interrupts use that path so a voice lookup
 stays off local heavy inference.
 
 ``answer`` spawns the configured ACP harness. The harness reads the KB
-through its tools. When the query selects one live prospects row, the
-harness writes that row to a scratch zettel before it cites. This module
+and the live prospects buffer through its tools. When the answer uses a
+buffer row, the same turn writes a scratch zettel and cites that path.
+A response that does not use the buffer writes no zettel. This module
 does not call Engine/Complete and does not write the zettel body.
 
 Empty hits plus ``note`` is honest (no key, no matches, harness down).

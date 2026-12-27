@@ -195,6 +195,8 @@ via `mcp__gaius__<tool_name>`.
 |------|---------|
 | `search_kb` | Search KB file names and content |
 | `read_kb` | Read a KB entry by path |
+| `search_buffer` | Read live prospects buffer rows that contain a phrase. Does not write a file |
+| `read_buffer` | Read one live prospects buffer row by id. Does not write a file |
 | `create_kb` | Create new KB entry (for heuristics) |
 | `update_kb` | Update existing KB entry |
 | `aiops_report` | Generate health report to KB |

@@ -35,8 +35,8 @@ def _progress(message: str) -> None:
 def answer_deadline_s(turns: int = 1) -> int:
     """Outer net for one agent turn, derived from the token budget.
 
-    A buffer answer writes a zettel and then cites, two turns inside one
-    RPC, so that trial uses two of these nets.
+    A buffer answer is one prime-agent turn: the response and, when the
+    response uses a buffer row, the zettel.
     """
     one = max(420, AGENT_TURN_MAX_TOKENS // 8 + 180)
     return one * max(1, turns)
@@ -46,42 +46,17 @@ def _engine_addr() -> str:
     return os.environ.get("GAIUS_ENGINE_ADDR", "localhost:50051").strip()
 
 
-async def _assert_buffer_rows(topics: list[dict[str, Any]]) -> None:
+async def _adapt_buffer_topics() -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Overwatch names the live buffer topics. Fail closed on judge errors."""
     import asyncpg
 
     from gaius.core.config import get_database_url
-    from gaius.ir.buffer_zettel import like_literal
+    from gaius.engine.services.overwatch_judge import OverwatchJudge
+    from gaius.ir.buffer_adapt import adapt_buffer_family
 
-    wanted = [topic for topic in topics if topic["family"] == "buffer"]
-    if not wanted:
-        return
     conn = await asyncpg.connect(get_database_url())
     try:
-        for topic in wanted:
-            pattern = f"%{like_literal(topic['contains'])}%"
-            row = await conn.fetchrow(
-                """
-                SELECT role,
-                       compacted_at IS NULL AS live,
-                       content ILIKE $2 ESCAPE '\\' AS has_phrase
-                  FROM buffer_entries
-                 WHERE id = $1::uuid
-                   AND buffer = $3
-                """,
-                topic["buffer_id"],
-                pattern,
-                topic.get("buffer") or "prospects",
-            )
-            if row is None or not row["live"] or not row["has_phrase"]:
-                raise RuntimeError(
-                    f"Judged buffer row {topic['buffer_id']} is missing "
-                    f"or no longer live ({topic['id']})."
-                )
-            if str(row["role"]) != topic["role"]:
-                raise RuntimeError(
-                    f"Judged buffer row {topic['buffer_id']} has role "
-                    f"{row['role']}, qrel expects {topic['role']}."
-                )
+        return await adapt_buffer_family(conn, OverwatchJudge())
     finally:
         await conn.close()
 
@@ -188,18 +163,27 @@ async def _publish(body: str) -> dict[str, Any]:
 
 async def run_suite(*, publish: bool = True) -> dict[str, Any]:
     """Score every topic over gRPC. Publish the report when asked."""
-    topics = load_topics()
+    topics = [topic for topic in load_topics() if topic.get("family") != "buffer"]
     kb_root = _kb_root()
     require_file_topics(topics, kb_root)
-    await _assert_buffer_rows(topics)
+    try:
+        adapted, buffer_adapt = await _adapt_buffer_topics()
+    except Exception as exc:
+        adapted = []
+        buffer_adapt = {
+            "ok": False,
+            "status": "error",
+            "error": f"buffer adaptation failed: {exc}",
+            "topics": [],
+        }
+    topics.extend(adapted)
     home = _prime_home()
     scored: list[dict[str, Any]] = []
     for topic in topics:
         arms: dict[str, Any] = {}
         for stream in topic["order"]:
-            turns = 2 if topic["family"] == "buffer" and stream == "answer" else 1
             timeout = (
-                answer_deadline_s(turns) if stream == "answer" else KB_DEADLINE_S
+                answer_deadline_s(1) if stream == "answer" else KB_DEADLINE_S
             )
             _progress(f"ir-eval {topic['id']} {stream} timeout={timeout}s")
             started = time.time()
@@ -258,10 +242,11 @@ async def run_suite(*, publish: bool = True) -> dict[str, Any]:
         for arm in ("kb", "answer")
     }
     payload: dict[str, Any] = {
-        "ok": True,
+        "ok": bool(buffer_adapt.get("ok")),
         "engine": _engine_addr(),
         "deadline_s": answer_deadline_s(1),
         "n_topics": len(scored),
+        "buffer_adapt": buffer_adapt,
         "topics": scored,
         "macro": macro,
         "publish": {"ok": False, "slug": "", "kb_path": "", "error": ""},

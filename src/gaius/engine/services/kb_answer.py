@@ -79,11 +79,29 @@ def _load_note(path: str) -> tuple[str, str] | None:
 
 
 def answer_prompt(query: str) -> str:
-    """Instructions for the harness. Tools, then prose, then a citation fence."""
+    """One IR turn: retrieve, then answer. A buffer zettel is conditional.
+
+    prime-agent writes a scratch zettel only when the response uses a
+    live buffer row, and the citation list carries that path. A response
+    that does not use the buffer writes nothing.
+    """
     return (
         "Answer a knowledge-base question for a federated peer.\n"
-        "Use the gaius MCP tools search_kb and read_kb. Cite only paths "
-        "those tools return under archive/, current/, or scratch/.\n"
+        "Use search_kb and read_kb for notes. Use search_buffer and "
+        "read_buffer to read live prospects buffer rows. Those buffer "
+        "tools do not write a file. A buffer row is not a citable path.\n"
+        "Include a buffer row only when that row is warranted for the "
+        "question. When the answer uses buffer content, write one scratch "
+        "zettel with create_kb in this same turn and cite that path. The "
+        "zettel is the durable reference the response carries. Do not paste "
+        "the raw row into the prose.\n"
+        "The zettel is markdown. Frontmatter has buffer_id (the row id), "
+        "buffer: prospects, role (the row role), and source_url. The body "
+        "after the frontmatter is the row text, unchanged, not a summary. "
+        "Put the file under scratch/<YYYY-MM-DD>/"
+        "<HHMMSS>_fmp_<role>_<short id>.md.\n"
+        "When the answer does not use buffer content, do not write a zettel.\n"
+        "Cite only paths under archive/, current/, or scratch/ that exist. "
         "Do not invent paths, and do not paste note bodies into the answer.\n"
         "Write the answer as prose. End with one fenced json block and "
         "nothing after it. At most 8 citations. Each object has path, title, "
@@ -206,10 +224,12 @@ async def collect_kb_answer(
 ) -> dict[str, Any]:
     """Brave-shaped KB answer. ``ask`` injects the harness for tests.
 
-    When a pool is present and exactly one live prospects row contains
-    the query, the harness is asked to write that row as a scratch
-    zettel before the citation prompt. Tests that inject ``ask`` and
-    pass no pool stay on the single citation call.
+    One harness turn retrieves and answers. When that answer uses a live
+    buffer row, the same turn writes the scratch zettel and cites it.
+    The engine checks the file after the reply. It does not write the
+    body, and it does not create a zettel when the response has no
+    buffer content. Tests that inject ``ask`` and pass no pool stay on
+    the single citation call.
 
     ``ACPConnectionError`` becomes an empty hit list and an honest note.
     The search RPC does not abort, and nothing falls through to another
@@ -217,7 +237,7 @@ async def collect_kb_answer(
     synthesized hit.
     """
     from gaius.acp.client import ACPConnectionError
-    from gaius.ir.buffer_zettel import materialize_buffer_note
+    from gaius.ir.buffer_zettel import review_with_pool
 
     q = " ".join((query or "").split())
     out: dict[str, Any] = {
@@ -239,27 +259,26 @@ async def collect_kb_answer(
         from gaius.engine.services.agenda_notes import kb_root_from_env
 
         root = kb_root_from_env()
-    if live_pool is not None and root is not None:
-        try:
-            fragment = await materialize_buffer_note(
-                live_pool, q, root, ask_fn, now=now
-            )
-        except ACPConnectionError as exc:
-            out["note"] = str(exc)
-            return out
-        if fragment:
-            notes.append(fragment)
+    started = now or datetime.now()
     try:
         raw = await ask_fn(answer_prompt(q))
     except ACPConnectionError as exc:
-        notes.append(str(exc))
-        out["note"] = "; ".join(notes)
+        out["note"] = str(exc)
         return out
     prose, citations = parse_harness_reply(raw)
     hits = map_citations(prose, citations)
+    if live_pool is not None and root is not None and root.is_dir():
+        try:
+            hits, fragment = await review_with_pool(
+                live_pool, root, hits, prose, started
+            )
+        except Exception as exc:
+            fragment = f"buffer zettel: review failed: {exc}"
+        if fragment:
+            notes.append(fragment)
     out["answer"] = prose
     out["hits"] = hits
     if not hits:
         notes.append("no citations")
-    out["note"] = "; ".join(notes)
+    out["note"] = "; ".join(note for note in notes if note)
     return out

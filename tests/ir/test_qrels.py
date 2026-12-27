@@ -30,15 +30,12 @@ def _write(root: Path, rel: str, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def test_suite_topics_cover_bookmarks_notes_and_both_buffer_tiers():
+def test_suite_file_topics_stay_fixed_and_buffer_topics_are_not_frozen():
     topics = load_topics()
     families = [topic["family"] for topic in topics]
     assert families.count("bookmark") == 6
     assert families.count("fmp-note") == 3
-    assert families.count("buffer") == 2
-    buffers = [topic for topic in topics if topic["family"] == "buffer"]
-    assert [topic["order"] for topic in buffers] == [["answer", "kb"], ["answer", "kb"]]
-    assert {topic["role"] for topic in buffers} == {"content", "summary"}
+    assert "buffer" not in families
 
 
 def test_markdown_copies_are_relevant_and_base_is_not(tmp_path: Path):

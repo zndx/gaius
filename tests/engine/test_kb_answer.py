@@ -31,6 +31,10 @@ def test_prompt_does_not_name_a_weight():
     text = answer_prompt("What is SkillRL?")
     assert "search_kb" in text
     assert "read_kb" in text
+    assert "search_buffer" in text
+    assert "read_buffer" in text
+    assert "do not write a zettel" in text
+    assert "BEGIN GAIUS BUFFER NOTE" not in text
     assert "Qwen" not in text
     assert "Inkling" not in text
 

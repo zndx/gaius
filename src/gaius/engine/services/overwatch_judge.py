@@ -36,7 +36,12 @@ import logging
 import os
 from datetime import date
 from typing import Any
-from gaius.core.budgets import JUDGE_CONSULTS_PER_DAY, RUBRIC_JUDGMENTS_PER_DAY
+from gaius.core.budgets import (
+    BUFFER_SUITE_ADAPTS_PER_DAY,
+    EXTERNAL_MAX_TOKENS,
+    JUDGE_CONSULTS_PER_DAY,
+    RUBRIC_JUDGMENTS_PER_DAY,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +75,7 @@ class OverwatchJudge:
     def __init__(self) -> None:
         self._invocations_today = 0
         self._rubric_today = 0
+        self._adapt_today = 0
         self._counter_date: date = date.today()
 
     def _roll_date(self) -> None:
@@ -78,6 +84,7 @@ class OverwatchJudge:
             self._counter_date = today
             self._invocations_today = 0
             self._rubric_today = 0
+            self._adapt_today = 0
 
     def _budget_ok(self) -> bool:
         self._roll_date()
@@ -267,6 +274,126 @@ Rules:
 
         await self._record_rubric_forecast(objective, surface, verdict)
         return {"status": "verdict", "verdict": verdict}
+
+    def _adapt_budget_ok(self) -> bool:
+        self._roll_date()
+        return self._adapt_today < BUFFER_SUITE_ADAPTS_PER_DAY
+
+    async def adapt_buffer_topics(self, catalog: str) -> dict[str, Any]:
+        """Name live buffer IR topics. Does not search and does not write.
+
+        The agent is the frozen subscription judge. A missing credential
+        or a bad reply fails closed. This does not call
+        ``load_acp_agent_selection`` and does not fall back to the local
+        harness. Outcomes match consult(): verdict | judge_unavailable |
+        judge_error | budget_exhausted.
+        """
+        if not self._adapt_budget_ok():
+            logger.warning(
+                "#OW.00000003.BUDGET buffer-suite adapt budget exhausted "
+                f"({BUFFER_SUITE_ADAPTS_PER_DAY}/day)"
+            )
+            return {
+                "status": "budget_exhausted",
+                "reason": "#OW.00000003.BUDGET",
+            }
+        unavailable = self.preflight()
+        if unavailable is not None:
+            logger.warning(
+                "#OW.00000001.JUDGEDOWN grok judge unavailable — fail "
+                f"closed, NO thinking fallback: {unavailable}"
+            )
+            return {"status": "judge_unavailable", "reason": unavailable}
+
+        self._adapt_today += 1
+        prompt = self._buffer_adapt_prompt(catalog)
+        timeout = max(420, EXTERNAL_MAX_TOKENS // 8 + 180)
+        try:
+            from gaius.acp import ACPConfig, GaiusACPClient
+
+            async with GaiusACPClient(
+                ACPConfig(
+                    agent=JUDGE_AGENT,
+                    auto_approve_terminal=False,
+                    auto_approve_fs=False,
+                    include_gaius_mcp=False,
+                )
+            ) as client:
+                response = await client.prompt(message=prompt, timeout=timeout)
+        except Exception as e:  # noqa: BLE001 — recorded, never masked
+            logger.warning(f"#OW.00000002.JUDGEERR buffer adapt failed: {e}")
+            return {"status": "judge_error", "reason": str(e)[:500]}
+
+        topics = self._parse_buffer_topics(response or "")
+        if topics is None:
+            logger.warning(
+                "#OW.00000002.JUDGEERR buffer adapt returned no topics JSON; "
+                "reply tail: %r",
+                (response or "")[-400:],
+            )
+            return {
+                "status": "judge_error",
+                "reason": "no parseable buffer topics",
+                "raw_tail": (response or "")[-400:],
+            }
+        return {"status": "verdict", "topics": topics}
+
+    @staticmethod
+    def _buffer_adapt_prompt(catalog: str) -> str:
+        return f"""You are the Gaius Overwatch judge — an INDEPENDENT reviewer running
+on Grok, deliberately outside the local model stack. Adapt the
+buffer-focused topics of the Gaius IR suite. The prospects buffer
+changes, so you name the rows this run should judge.
+
+Do not answer the retrieval question. Do not write a file. Do not
+invent a buffer id. Copy each id and each query phrase from the catalog.
+
+Return at most one content topic and one summary topic. The query is a
+contiguous substring of that row's excerpt, at least 24 characters,
+specific enough that another live row would not contain it.
+
+Your FINAL message must be exactly one JSON object and nothing after it:
+{{"topics": [{{"id": "buf-content", "role": "content",
+ "buffer_id": "<uuid from the catalog>",
+ "query": "<verbatim phrase from that excerpt>"}}]}}
+
+CATALOG:
+{catalog}
+"""
+
+    @classmethod
+    def _parse_buffer_topics(cls, response: str) -> list[dict[str, Any]] | None:
+        """Last JSON object that carries a topics list. None when absent."""
+        found: list[Any] | None = None
+        for raw in reversed(cls._candidate_json_objects(response or "")):
+            try:
+                obj = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            topics = obj.get("topics") if isinstance(obj, dict) else None
+            if isinstance(topics, list):
+                found = topics
+                break
+        if found is None:
+            return None
+        clean: list[dict[str, Any]] = []
+        for item in found:
+            if not isinstance(item, dict):
+                continue
+            buffer_id = str(item.get("buffer_id") or "").strip()
+            query = " ".join(str(item.get("query") or "").split())
+            role = str(item.get("role") or "").strip()
+            if not buffer_id or not query or not role:
+                continue
+            clean.append(
+                {
+                    "id": str(item.get("id") or ""),
+                    "buffer_id": buffer_id,
+                    "query": query,
+                    "role": role,
+                }
+            )
+        return clean
 
     @staticmethod
     def _candidate_json_objects(text: str) -> list[str]:
