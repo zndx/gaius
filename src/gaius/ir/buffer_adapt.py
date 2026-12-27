@@ -20,13 +20,29 @@ MAX_TOPICS = 2
 _CATALOG = """
 SELECT id::text AS id, role, left(content, 500) AS excerpt,
        length(content) AS chars
-  FROM buffer_entries
- WHERE buffer = 'prospects'
-   AND compacted_at IS NULL
-   AND lower(role) IN ('content', 'summary')
-   AND length(content) BETWEEN 80 AND 24000
- ORDER BY created_at DESC
- LIMIT 24
+  FROM (
+        SELECT *
+          FROM buffer_entries
+         WHERE buffer = 'prospects'
+           AND compacted_at IS NULL
+           AND lower(role) = 'content'
+           AND length(content) BETWEEN 80 AND 24000
+         ORDER BY created_at DESC
+         LIMIT 12
+       ) content_rows
+UNION ALL
+SELECT id::text AS id, role, left(content, 500) AS excerpt,
+       length(content) AS chars
+  FROM (
+        SELECT *
+          FROM buffer_entries
+         WHERE buffer = 'prospects'
+           AND compacted_at IS NULL
+           AND lower(role) = 'summary'
+           AND length(content) BETWEEN 80 AND 24000
+         ORDER BY created_at DESC
+         LIMIT 12
+       ) summary_rows
 """
 
 _UNIQUE = """
