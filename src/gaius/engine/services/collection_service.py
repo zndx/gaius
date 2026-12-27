@@ -107,6 +107,39 @@ def render_article_markdown(title: str, frontmatter_yaml: str, body: str = "") -
     return f"---\n{frontmatter_yaml.strip()}\n---\n\n# {title}\n\n{draft}\n"
 
 
+def replace_article_body(article_dir: Path, title: str, body: str) -> None:
+    """Rewrite article.md, keeping the directory and the original created_at.
+
+    A same-day report republish has a body. An empty body still means the
+    caller wanted a new article, which the directory-exists check rejects.
+    """
+    import yaml
+
+    article = article_dir / "article.md"
+    text = article.read_text(encoding="utf-8") if article.is_file() else ""
+    meta: dict[str, Any] = {}
+    if text.startswith("---"):
+        parts = text.split("---", 2)
+        if len(parts) >= 3:
+            loaded = yaml.safe_load(parts[1]) or {}
+            if isinstance(loaded, dict):
+                meta = loaded
+    now = datetime.now().isoformat()
+    meta["title"] = title
+    meta.setdefault("status", "pending")
+    meta.setdefault("version", 0)
+    meta.setdefault("created_at", now)
+    meta["updated_at"] = now
+    meta.setdefault("arxiv_categories", [])
+    meta.setdefault("keywords", [])
+    meta.setdefault("news_queries", [])
+    yaml_str = yaml.dump(meta, default_flow_style=False, allow_unicode=True)
+    article.write_text(
+        render_article_markdown(title, yaml_str, body),
+        encoding="utf-8",
+    )
+
+
 def public_card_source_type(feed_source_type: str) -> str:
     """Map feed_sources.source_type onto collections.cards.source_type."""
     if feed_source_type in ("arxiv", "biorxiv"):
@@ -2156,6 +2189,8 @@ class CollectionService:
             slug: URL-friendly identifier (will be date-prefixed as YYYYMMDD-slug)
             title: Display title (defaults to title-cased slug without date prefix)
             body: Article body. Empty leaves the curation placeholder.
+                A non-empty body replaces article.md when the directory
+                already exists. An empty body still raises DUPLICATE.
 
         Returns:
             Dict with slug, title, kb_path, article_id, collection_id
@@ -2190,10 +2225,22 @@ class CollectionService:
         kb_path = f"current/articles/{final_slug}"
 
         if article_dir.exists():
-            raise CollectionError(
-                f"Article directory already exists: {article_dir}",
-                guru_code="#COL.00000008.DUPLICATE",
-            )
+            if not body.strip():
+                raise CollectionError(
+                    f"Article directory already exists: {article_dir}",
+                    guru_code="#COL.00000008.DUPLICATE",
+                )
+            replace_article_body(article_dir, title, body)
+            existing = await self.get_article_by_slug(final_slug)
+            logger.info(f"Replaced article body '{final_slug}' at {article_dir}")
+            return {
+                "slug": final_slug,
+                "title": title,
+                "kb_path": str(article_dir),
+                "article_id": existing.article_id if existing else "",
+                "collection_id": (existing.collection_id or "") if existing else "",
+                "message": f"Replaced article body '{title}' at {article_dir}",
+            }
 
         try:
             # Create directory structure
