@@ -17031,12 +17031,13 @@ CREATE TABLE public.x_auto_sync_schedules (
     folders_synced integer DEFAULT 0,
     sync_iterations integer DEFAULT 0,
     interval_minutes integer DEFAULT 16,
-    max_iterations integer DEFAULT 50,
+    max_iterations integer DEFAULT 500,
     created_at timestamp with time zone DEFAULT now(),
     updated_at timestamp with time zone DEFAULT now(),
     completed_at timestamp with time zone,
     last_error text,
-    metadata jsonb DEFAULT '{}'::jsonb
+    metadata jsonb DEFAULT '{}'::jsonb,
+    bookmarks_page_token text
 );
 
 
@@ -17191,6 +17192,8 @@ CREATE TABLE public.x_bookmark_folders (
     kb_path character varying(1024) NOT NULL,
     bookmark_count integer DEFAULT 0,
     last_sync_at timestamp with time zone,
+    page_token text,
+    listing_complete boolean DEFAULT false NOT NULL,
     created_at timestamp with time zone DEFAULT now(),
     updated_at timestamp with time zone DEFAULT now()
 );

@@ -44,6 +44,15 @@ from typing import Any, Callable
 import asyncpg
 import httpx
 
+from gaius.engine.services.x_bookmark_pages import (
+    BOOKMARK_PAGE_SIZE,
+    BOOKMARK_PAGES_PER_RUN,
+    FOLDER_PAGES_PER_RUN,
+    collapse_by_tweet_id,
+    folder_listing_done,
+    timeline_listing_done,
+)
+
 from ...auth.x_oauth import (
     XOAuthClient,
     XOAuthConfig,
@@ -151,11 +160,11 @@ class XBookmarksConfig:
     queue_poll_interval_s: int = 900  # 15 minutes for Free tier rate limit
     sync_batch_size: int = 100  # Max bookmarks per page
     kb_root: str = "build/dev"
-    # Rate limit settings for Basic tier ($200/mo): 10 requests per 15 min
-    rate_limit_requests: int = 10
+    # Published user limits are 180 timeline pages and 50 folder pages per 15 min.
+    # A run spends a slice of that and resumes from the saved page token.
+    rate_limit_requests: int = 180
     rate_limit_window_s: int = 900  # 15 minutes
-    # How many folders to sync per rate-limit window (leave margin for tweets lookup)
-    folders_per_window: int = 3  # Conservative: 3 folders + tweet lookups per window
+    folders_per_window: int = FOLDER_PAGES_PER_RUN
 
     @classmethod
     def from_hocon(cls, config: dict[str, Any]) -> "XBookmarksConfig":
@@ -697,13 +706,12 @@ class XBookmarksService:
     async def trigger_sync(
         self, user_id: str | None = None, force: bool = False, full_sync: bool = False
     ) -> XSyncRun:
-        """Trigger a bookmark sync using folder-first approach with rate limiting.
+        """Page every bookmark, then every folder, and upsert by post id.
 
-        Implements incremental sync to respect X API rate limits:
-        - Basic tier: 10 requests per 15 minutes
-        - Syncs a limited number of folders per invocation
-        - Tracks which folders have been synced via last_sync_at
-        - Returns partial progress so client can poll for completion
+        One run spends part of the 15-minute allowance and saves the page
+        token. The next run continues there. A post already stored is not
+        inserted again. A folder page of 20 with no next token is not the
+        end of that folder.
 
         Args:
             user_id: Specific user, or None for any configured user.
@@ -755,107 +763,87 @@ class XBookmarksService:
                 else:
                     raise
 
-            if not folders:
-                logger.info("No bookmark folders found - nothing to sync")
-                await self._complete_sync_run(
-                    run_id,
-                    status="completed",
-                    bookmarks_fetched=0,
-                    bookmarks_new=0,
-                    folders_synced=0,
-                )
-                return XSyncRun(
-                    run_id=run_id,
-                    user_id=user_id,
-                    status="completed",
-                    bookmarks_fetched=0,
-                    bookmarks_new=0,
-                    folders_synced=0,
-                    started_at=datetime.now(timezone.utc),
-                    completed_at=datetime.now(timezone.utc),
-                )
+            if full_sync:
+                await self._reset_listing_cursors(user_id)
 
-            # Step 3: Get folders needing sync (oldest first, or all if full_sync)
-            folders_to_sync = await self._get_folders_needing_sync(
-                user_id, limit=self._config.folders_per_window, full_sync=full_sync
+            # The timeline is the complete set X will page. Folder calls attach
+            # a folder to those posts and add any post the timeline did not return.
+            page_token = None if full_sync else await self._bookmarks_page_token(user_id)
+            timeline, page_token, timeline_done = await self._fetch_bookmark_timeline(
+                user_id,
+                tokens.access_token,
+                start_token=page_token,
+                max_pages=BOOKMARK_PAGES_PER_RUN,
             )
-            logger.info(f"Folders to sync: {len(folders_to_sync)} (full_sync={full_sync})")
+            await self._save_bookmarks_page_token(user_id, None if timeline_done else page_token)
+            total_fetched = len(timeline)
+            total_new = await self._store_bookmarks(user_id, collapse_by_tweet_id(timeline))
 
-            if not folders_to_sync:
-                # All folders are already synced
-                logger.info("All folders already synced")
-                await self._complete_sync_run(
-                    run_id,
-                    status="completed",
-                    bookmarks_fetched=0,
-                    bookmarks_new=0,
-                    folders_synced=0,
-                )
-                return XSyncRun(
-                    run_id=run_id,
-                    user_id=user_id,
-                    status="completed",
-                    bookmarks_fetched=0,
-                    bookmarks_new=0,
-                    folders_synced=0,
-                    started_at=datetime.now(timezone.utc),
-                    completed_at=datetime.now(timezone.utc),
-                    action_required=None,
-                    guidance_message="All folders are up to date",
-                )
+            folders_to_sync = await self._get_folders_needing_sync(
+                user_id, limit=FOLDER_PAGES_PER_RUN, full_sync=full_sync
+            )
+            logger.info(
+                "Timeline page done=%s folders_to_list=%s",
+                timeline_done,
+                len(folders_to_sync),
+            )
 
-            # Step 4: Sync limited folders (rate-limited batch)
-            total_fetched = 0
-            total_new = 0
             synced_folders = 0
-            logger.info(f"Starting sync loop for {len(folders_to_sync)} folders")
-
+            folder_budget = FOLDER_PAGES_PER_RUN
             for folder_id, folder_name in folders_to_sync:
-                logger.info(f"Syncing folder '{folder_name}' ({folder_id})")
+                if folder_budget <= 0:
+                    break
+                start = await self._folder_page_token(folder_id)
                 try:
-                    bookmarks = await self._fetch_bookmarks_in_folder(
-                        user_id, folder_id, folder_name, tokens.access_token
+                    bookmarks, next_token, done, pages_used = await self._fetch_bookmarks_in_folder(
+                        user_id,
+                        folder_id,
+                        folder_name,
+                        tokens.access_token,
+                        start_token=start,
+                        max_pages=folder_budget,
                     )
-
-                    new_count = await self._store_bookmarks(user_id, bookmarks)
-                    total_fetched += len(bookmarks)
-                    total_new += new_count
-                    synced_folders += 1
-
-                    # Mark folder as synced
-                    await self._mark_folder_synced(folder_id)
-
-                    # Write folder manifest to KB
-                    await self._write_folder_manifest_to_kb(folder_name, bookmarks)
-
-                    logger.info(
-                        f"Synced folder '{folder_name}': "
-                        f"{len(bookmarks)} bookmarks, {new_count} new"
-                    )
-
                 except XBookmarksError as e:
-                    if "#XB.00000013.BOOKMARKFAIL" in str(e) and "429" in str(e):
-                        # Rate limited mid-sync - stop and report partial progress
-                        logger.warning(f"Rate limited during sync of '{folder_name}'")
+                    if "429" in str(e):
+                        logger.warning("Rate limited during folder '%s'", folder_name)
                         break
                     raise
+                folder_budget -= pages_used
+                if pages_used == 0 and not done:
+                    logger.warning("Rate limited during folder '%s'", folder_name)
+                    break
+                stored = collapse_by_tweet_id(bookmarks)
+                total_fetched += len(stored)
+                total_new += await self._store_bookmarks(user_id, stored)
+                await self._save_folder_listing(folder_id, next_token, done)
+                if done:
+                    synced_folders += 1
+                if stored:
+                    await self._write_folder_manifest_to_kb(folder_name, stored)
+                logger.info(
+                    "Folder '%s' pages=%s done=%s bookmarks=%s",
+                    folder_name,
+                    pages_used,
+                    done,
+                    len(stored),
+                )
 
-            # Check if more folders remain
+            # Check if more folders remain, or the timeline still has a page token.
             remaining_folders = await self._get_folders_needing_sync(
                 user_id, limit=1, full_sync=False
             )
-            is_partial = len(remaining_folders) > 0
+            is_partial = len(remaining_folders) > 0 or not timeline_done
             status = "partial" if is_partial else "completed"
 
             # Calculate timing for next batch
             if is_partial:
                 wait_time_min = self._config.rate_limit_window_s // 60
                 total_remaining = await self._count_folders_needing_sync(user_id)
-                batches_needed = (total_remaining + self._config.folders_per_window - 1) // self._config.folders_per_window
-                estimated_time_min = batches_needed * wait_time_min
+                timeline_note = "" if timeline_done else " Bookmark pages remain."
                 guidance = (
-                    f"Synced {synced_folders} folders. {total_remaining} folders remaining. "
-                    f"Run /xb sync again in {wait_time_min} minutes, or wait ~{estimated_time_min} min for full sync."
+                    f"Stored {total_new} new bookmarks. "
+                    f"{total_remaining} folders still listing.{timeline_note} "
+                    f"The next pass runs in {wait_time_min} minutes."
                 )
                 action = "PARTIAL_SYNC"
             else:
@@ -955,13 +943,19 @@ class XBookmarksService:
                     limit,
                 )
             else:
-                # Return folders never synced or synced more than 24h ago
+                # Resume a folder that has a page token immediately. A capped
+                # folder (full page, no token) waits a day before another try.
                 rows = await conn.fetch(
                     """
                     SELECT x_folder_id, name FROM x_bookmark_folders
                     WHERE user_id = $1
-                    AND (last_sync_at IS NULL OR last_sync_at < NOW() - INTERVAL '24 hours')
-                    ORDER BY last_sync_at NULLS FIRST, name
+                    AND listing_complete = FALSE
+                    AND (
+                        page_token IS NOT NULL
+                        OR last_sync_at IS NULL
+                        OR last_sync_at < NOW() - INTERVAL '24 hours'
+                    )
+                    ORDER BY page_token NULLS LAST, last_sync_at NULLS FIRST, name
                     LIMIT $2
                     """,
                     user_id,
@@ -976,21 +970,84 @@ class XBookmarksService:
                 """
                 SELECT COUNT(*) FROM x_bookmark_folders
                 WHERE user_id = $1
-                AND (last_sync_at IS NULL OR last_sync_at < NOW() - INTERVAL '24 hours')
+                AND listing_complete = FALSE
+                AND (
+                    page_token IS NOT NULL
+                    OR last_sync_at IS NULL
+                    OR last_sync_at < NOW() - INTERVAL '24 hours'
+                )
                 """,
                 user_id,
             ) or 0
 
     async def _mark_folder_synced(self, folder_id: str) -> None:
-        """Mark a folder as synced."""
+        """Mark a folder listing finished."""
+        await self._save_folder_listing(folder_id, None, True)
+
+    async def _save_folder_listing(
+        self, folder_id: str, page_token: str | None, done: bool
+    ) -> None:
+        """Remember where a folder listing stopped."""
         async with self._pool.acquire() as conn:
             await conn.execute(
                 """
                 UPDATE x_bookmark_folders
-                SET last_sync_at = NOW()
+                SET page_token = $2,
+                    listing_complete = $3,
+                    last_sync_at = CASE WHEN $3 OR $2 IS NULL THEN NOW() ELSE last_sync_at END
                 WHERE x_folder_id = $1
                 """,
                 folder_id,
+                page_token,
+                done,
+            )
+
+    async def _folder_page_token(self, folder_id: str) -> str | None:
+        async with self._pool.acquire() as conn:
+            return await conn.fetchval(
+                "SELECT page_token FROM x_bookmark_folders WHERE x_folder_id = $1",
+                folder_id,
+            )
+
+    async def _bookmarks_page_token(self, user_id: str) -> str | None:
+        async with self._pool.acquire() as conn:
+            return await conn.fetchval(
+                "SELECT bookmarks_page_token FROM x_auto_sync_schedules WHERE user_id = $1",
+                user_id,
+            )
+
+    async def _save_bookmarks_page_token(self, user_id: str, page_token: str | None) -> None:
+        async with self._pool.acquire() as conn:
+            await conn.execute(
+                """
+                INSERT INTO x_auto_sync_schedules (
+                    user_id, is_active, next_run_at, bookmarks_page_token
+                ) VALUES ($1, TRUE, NOW() + INTERVAL '16 minutes', $2)
+                ON CONFLICT (user_id) DO UPDATE SET
+                    bookmarks_page_token = EXCLUDED.bookmarks_page_token,
+                    updated_at = NOW()
+                """,
+                user_id,
+                page_token,
+            )
+
+    async def _reset_listing_cursors(self, user_id: str) -> None:
+        async with self._pool.acquire() as conn:
+            await conn.execute(
+                """
+                UPDATE x_bookmark_folders
+                SET page_token = NULL, listing_complete = FALSE, last_sync_at = NULL
+                WHERE user_id = $1
+                """,
+                user_id,
+            )
+            await conn.execute(
+                """
+                UPDATE x_auto_sync_schedules
+                SET bookmarks_page_token = NULL
+                WHERE user_id = $1
+                """,
+                user_id,
             )
 
     async def _get_cached_folders(self, user_id: str) -> list[dict]:
@@ -1388,34 +1445,107 @@ class XBookmarksService:
         logger.info(f"Fetched {len(folders)} bookmark folders")
         return folders
 
+    async def _fetch_bookmark_timeline(
+        self,
+        user_id: str,
+        access_token: str,
+        start_token: str | None,
+        max_pages: int,
+    ) -> tuple[list[XBookmark], str | None, bool]:
+        """Page GET /2/users/:id/bookmarks. Returns posts, resume token, and done."""
+        bookmarks: list[XBookmark] = []
+        token = start_token
+        pages = 0
+        async with httpx.AsyncClient() as client:
+            while pages < max_pages:
+                params: dict[str, Any] = {
+                    "max_results": str(BOOKMARK_PAGE_SIZE),
+                    "tweet.fields": "created_at,author_id,text,entities",
+                    "expansions": "author_id",
+                    "user.fields": "username",
+                }
+                if token:
+                    params["pagination_token"] = token
+                response = await client.get(
+                    f"https://api.x.com/2/users/{user_id}/bookmarks",
+                    params=params,
+                    headers={"Authorization": f"Bearer {access_token}"},
+                    timeout=30.0,
+                )
+                if response.status_code == 429:
+                    logger.warning("Rate limited on the bookmark timeline")
+                    return bookmarks, token, False
+                if response.status_code != 200:
+                    raise XOAuthError(
+                        f"API error: {response.status_code} {response.text}",
+                        guru_code="#XB.00000005.APIERROR",
+                    )
+                data = response.json()
+                bookmarks.extend(self._bookmarks_from_timeline_page(data))
+                pages += 1
+                token = data.get("meta", {}).get("next_token")
+                if timeline_listing_done(token):
+                    return bookmarks, None, True
+        return bookmarks, token, False
+
+    def _bookmarks_from_timeline_page(self, data: dict[str, Any]) -> list[XBookmark]:
+        users = {
+            user["id"]: user["username"]
+            for user in data.get("includes", {}).get("users", [])
+        }
+        bookmarks: list[XBookmark] = []
+        for tweet in data.get("data", []):
+            urls = []
+            for url_entity in tweet.get("entities", {}).get("urls", []):
+                expanded = url_entity.get("expanded_url", url_entity.get("url"))
+                if expanded:
+                    urls.append(expanded)
+            bookmarks.append(
+                XBookmark(
+                    tweet_id=tweet["id"],
+                    folder_id=None,
+                    folder_name=None,
+                    text=tweet.get("text", ""),
+                    author_id=tweet.get("author_id", ""),
+                    author_username=users.get(tweet.get("author_id", ""), ""),
+                    urls=urls,
+                    media_urls=[],
+                    tweet_created_at=datetime.fromisoformat(
+                        tweet["created_at"].replace("Z", "+00:00")
+                    )
+                    if tweet.get("created_at")
+                    else None,
+                    bookmarked_at=datetime.now(timezone.utc),
+                    metadata={"raw": tweet},
+                )
+            )
+        return bookmarks
+
     async def _fetch_bookmarks_in_folder(
-        self, user_id: str, folder_id: str, folder_name: str, access_token: str
-    ) -> list[XBookmark]:
-        """Fetch bookmarks within a specific folder.
+        self,
+        user_id: str,
+        folder_id: str,
+        folder_name: str,
+        access_token: str,
+        start_token: str | None = None,
+        max_pages: int = FOLDER_PAGES_PER_RUN,
+    ) -> tuple[list[XBookmark], str | None, bool, int]:
+        """Fetch one budget of pages from a folder.
 
-        The folder endpoint only returns tweet IDs, so we need a two-step approach:
-        1. Get tweet IDs from the folder endpoint
-        2. Use the tweets lookup endpoint to get full tweet details
-
-        Args:
-            user_id: X user ID
-            folder_id: Folder ID from folders endpoint
-            folder_name: Folder name (for assignment to bookmark)
-            access_token: OAuth bearer token
-
-        Returns:
-            List of XBookmark with folder_id and folder_name set.
+        Returns bookmarks, the token to resume with, whether the listing is
+        finished, and how many pages were requested.
         """
         folder_url = f"https://api.x.com/2/users/{user_id}/bookmarks/folders/{folder_id}"
         headers = {"Authorization": f"Bearer {access_token}"}
 
-        # Step 1: Collect all tweet IDs from the folder
         tweet_ids: list[str] = []
-        pagination_token = None
+        pagination_token = start_token
+        pages_used = 0
+        done = False
 
         async with httpx.AsyncClient() as client:
-            while True:
-                params: dict[str, Any] = {}
+            while pages_used < max_pages:
+                params: dict[str, Any] = {"max_results": 100}
                 if pagination_token:
                     params["pagination_token"] = pagination_token
 
@@ -1423,6 +1553,8 @@ class XBookmarksService:
                     folder_url, headers=headers, params=params, timeout=30.0
                 )
 
+                if response.status_code == 429:
+                    break
                 if response.status_code != 200:
                     raise XBookmarksError(
                         f"Failed to fetch bookmarks for folder {folder_name}: "
@@ -1431,18 +1563,20 @@ class XBookmarksService:
                     )
 
                 data = response.json()
-
-                # The folder endpoint returns tweet IDs
-                for item in data.get("data", []):
-                    tweet_ids.append(item["id"])
-
+                page_ids = [item["id"] for item in data.get("data", [])]
+                tweet_ids.extend(page_ids)
+                pages_used += 1
                 pagination_token = data.get("meta", {}).get("next_token")
+                if folder_listing_done(len(page_ids), pagination_token):
+                    pagination_token = None
+                    done = True
+                    break
                 if not pagination_token:
                     break
 
             if not tweet_ids:
                 logger.info(f"No bookmarks found in folder '{folder_name}'")
-                return []
+                return [], None, done, pages_used
 
             # Step 2: Fetch full tweet details in batches of 100
             bookmarks: list[XBookmark] = []
@@ -1524,7 +1658,9 @@ class XBookmarksService:
                     bookmarks.append(bookmark)
 
         logger.info(f"Fetched {len(bookmarks)} bookmarks from folder '{folder_name}'")
-        return bookmarks
+        if pagination_token:
+            done = False
+        return bookmarks, pagination_token, done, pages_used
 
     async def _store_folders(self, user_id: str, folders: list[dict]) -> None:
         """Store folder metadata in database."""
@@ -1763,28 +1899,35 @@ class XBookmarksService:
         new_count = 0
 
         async with self._pool.acquire() as conn:
-            for bookmark in bookmarks:
-                # Check if exists
-                exists = await conn.fetchval(
-                    "SELECT 1 FROM x_bookmarks_sync WHERE tweet_id = $1",
+            for bookmark in collapse_by_tweet_id(bookmarks):
+                inserted = await conn.fetchval(
+                    """
+                    INSERT INTO x_bookmarks_sync (
+                        tweet_id, folder_id, user_id, content_hash,
+                        bookmarked_at, synced_at, metadata
+                    ) VALUES ($1, $2, $3, $4, $5, NOW(), $6)
+                    ON CONFLICT (tweet_id) DO UPDATE SET
+                        folder_id = COALESCE(x_bookmarks_sync.folder_id, EXCLUDED.folder_id),
+                        content_hash = EXCLUDED.content_hash,
+                        metadata = CASE
+                            WHEN x_bookmarks_sync.folder_id IS NULL
+                                 AND EXCLUDED.folder_id IS NOT NULL
+                            THEN EXCLUDED.metadata
+                            ELSE x_bookmarks_sync.metadata
+                        END,
+                        synced_at = NOW()
+                    WHERE x_bookmarks_sync.content_hash IS DISTINCT FROM EXCLUDED.content_hash
+                       OR (x_bookmarks_sync.folder_id IS NULL AND EXCLUDED.folder_id IS NOT NULL)
+                    RETURNING (xmax = 0)
+                    """,
                     bookmark.tweet_id,
+                    bookmark.folder_id,
+                    user_id,
+                    bookmark.content_hash,
+                    bookmark.bookmarked_at,
+                    json.dumps(bookmark.to_dict()),
                 )
-
-                if not exists:
-                    await conn.execute(
-                        """
-                        INSERT INTO x_bookmarks_sync (
-                            tweet_id, folder_id, user_id, content_hash,
-                            bookmarked_at, synced_at, metadata
-                        ) VALUES ($1, $2, $3, $4, $5, NOW(), $6)
-                        """,
-                        bookmark.tweet_id,
-                        bookmark.folder_id,
-                        user_id,
-                        bookmark.content_hash,
-                        bookmark.bookmarked_at,
-                        json.dumps(bookmark.to_dict()),
-                    )
+                if inserted:
                     new_count += 1
 
         return new_count
