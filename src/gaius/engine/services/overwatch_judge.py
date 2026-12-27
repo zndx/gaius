@@ -7,10 +7,11 @@ trigger whose question deterministic verification cannot settle.
 
 Independence properties (the load-bearing part):
 - ``JUDGE_AGENT = "grok"`` is a FROZEN constant — never
-  ``load_acp_agent_selection()``, whose default "thinking" routes
-  grok-build through the local engine at 127.0.0.1:9890 (Engine/Complete)
-  — the exact circular dependency that failed on 2026-09-01 when the
-  incident under diagnosis WAS the thinking endpoint.
+  ``load_acp_agent_selection()``. The ACP default is the local
+  prime-agent harness on the engine facade at 127.0.0.1:9890
+  (Engine/Complete). Judging through that facade is the circular
+  dependency that failed on 2026-09-01 when the incident under
+  diagnosis WAS the thinking endpoint.
 - Preflight requires the subscription credential (~/.grok/auth.json or
   XAI_API_KEY). Absent → FAIL CLOSED: record judge_unavailable, take no
   action, never fall back to thinking. Detection is unaffected.

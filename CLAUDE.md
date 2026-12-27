@@ -49,7 +49,7 @@ src/gaius/
 ├── health/             # Self-healing infrastructure
 │   ├── observe.py      # HealthObserver daemon
 │   └── service_fixes.py # Automated remediation strategies
-├── acp/                # Agent Client Protocol (grok-build; default local thinking)
+├── acp/                # Agent Client Protocol (default: prime-agent on the local-heavy facade)
 ├── rase/               # RASE metamodel (agent training verification)
 ├── widgets/            # TUI widgets
 │   ├── grid.py         # MainGrid (19×19)
@@ -605,14 +605,14 @@ When extending the metamodel, consult `docs/scratch/2025-12-19/150000_rase_mbse_
 
 ## ACP Integration (Agent Client Protocol)
 
-The `gaius.acp` package provides integration with grok-build for autonomous health maintenance (default: local thinking Qwen3.8-27B via Engine/Complete; escalate with a Grok subscription). **This is security-critical infrastructure** with mandatory multi-layer protections.
+The `gaius.acp` package provides the ACP harness for autonomous health maintenance. The default is prime-agent on the local-heavy facade (Engine/Complete). grok-build remains available as `thinking`. Subscription grok is escalation only, and Overwatch stays on that frozen judge. **This is security-critical infrastructure** with mandatory multi-layer protections.
 
 ### Architecture Overview
 
 ```
 HealthObserver → detects incident → exceeds FMEA threshold?
        ↓                                    ↓ Yes
-  Log & self-heal ←── No ──┘     Escalate via ACP → grok-build
+  Log & self-heal ←── No ──┘     Escalate via ACP → prime-agent
                                             ↓
                               ACP agent analyzes via MCP tools
                                             ↓
@@ -642,10 +642,10 @@ Security is configured via HOCON at `~/.config/gaius/acp.conf`:
 
 ```hocon
 acp {
-  # Agent selection: "thinking" (default — grok-build on local Qwen3.8-27B
-  # via Engine/Complete) or "grok" (grok-build + Grok subscription; escalate
-  # only). Env override: GAIUS_ACP_AGENT.
-  agent = "thinking"
+  # Agent selection: "prime-agent" (default — local harness on the
+  # local-heavy facade), "thinking" (grok-build on that facade), or
+  # "grok" (subscription escalation only). Env override: GAIUS_ACP_AGENT.
+  agent = "prime-agent"
 
   github {
     # Explicit allowlist - only these repos can be used

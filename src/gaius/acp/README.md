@@ -140,10 +140,10 @@ disable it—this prevents generated code from bypassing security checks.
 
 ```hocon
 acp {
-  # thinking    = grok-build on the local-heavy facade (default)
+  # prime-agent = local ACP harness on the local-heavy facade (default)
+  # thinking    = grok-build on that same facade
   # grok        = grok-build + Grok subscription (escalate)
-  # prime-agent = local ACP harness on the same facade
-  agent = "thinking"
+  agent = "prime-agent"
 
   github {
     # Only this repo is allowed for ACP issue tracking
@@ -168,9 +168,11 @@ process environment to prevent credential leakage to the adapter process.
 
 ### Prime Agent
 
-`prime-agent` is a local alternative to grok-build. The default agent stays
-`thinking`. Select it with `GAIUS_ACP_AGENT=prime-agent`, or for KB search
-only with `GAIUS_ACP_SEARCH_HARNESS=prime-agent`.
+`prime-agent` is the default ACP harness. `thinking` still selects
+grok-build. Subscription `grok` is escalation only, and Overwatch keeps
+that frozen judge. KB search follows the ACP agent, so the default search
+harness is prime-agent too. `GAIUS_ACP_SEARCH_HARNESS` overrides search
+alone.
 
 Gaius writes an isolated profile (`GAIUS_ACP_PRIME_AGENT_HOME`, otherwise
 `build/dev/.gaius-acp-prime-agent`). Provider `gaius` points at the
@@ -187,6 +189,19 @@ Python downloads, point `PRIME_AGENT_KERNEL_PYTHON` at an interpreter that
 already has `prime-agent-runtime`. Gaius sets that variable from
 `GAIUS_ACP_PRIME_AGENT_PYTHON` or `~/.prime/agent/kernel-venv/bin/python`
 when the file is executable. Do not set `PI_OFFLINE`.
+
+Prime Agent's tool is a Python REPL running as the engine user. It is not
+a sandbox. On a KB answer the model is asked to call `search_kb` and
+`read_kb`, and it can also call `rlm.bash`, `rlm.spawn`, and
+`rlm.host_request`. `rlm.spawn` admits another agent on the same facade,
+so one search can fan out into more Engine/Complete calls. The search
+prompt has no read deadline; the peer's gRPC deadline is the outer net,
+and a daemon-backed session can keep running after that RPC returns.
+The factory ships disabled. Heartbeats start only when the model creates
+them. Stripping hosted API keys from the child environment does not stop
+the kernel from reading credential files on disk. The citation parser
+keeps the last JSON fence; a trajectory that never emits one comes back
+as prose and zero hits.
 
 ## Usage Patterns
 

@@ -1,10 +1,12 @@
 """Tests for ACP agent selection (acp.agent config key / GAIUS_ACP_AGENT).
 
-Local harnesses are grok-build (alias ``thinking``), vibe, and prime-agent.
-They think through the facade capability token. ``grok`` is the subscription
-escalation and is not the KB search harness. vibe fails closed until its
-argv names that facade. prime-agent writes an isolated profile aimed at the
-facade and spawns in ACP mode; a missing binary still fails closed.
+The default harness is prime-agent. grok-build (alias ``thinking``) and
+vibe remain local harnesses. They think through the facade capability
+token. ``grok`` is the subscription escalation and is not the KB search
+harness. vibe fails closed until its argv names that facade. prime-agent
+writes an isolated profile aimed at the facade and spawns in ACP mode; a
+missing binary still fails closed. Unset search selection follows the ACP
+agent, except subscription grok and the grok-build aliases.
 """
 
 import shutil
@@ -26,13 +28,18 @@ from gaius.acp.attribution import get_model_attribution
 from gaius.acp.client import acp_agent_environ, search_harness_key
 
 
-def test_default_agent_is_thinking(monkeypatch):
-    """With no env override and no config key, default is thinking."""
+def test_default_agent_is_prime_agent(monkeypatch):
+    """With no env override and no config key, default is prime-agent."""
     monkeypatch.delenv("GAIUS_ACP_AGENT", raising=False)
+    monkeypatch.delenv("GAIUS_ACP_SEARCH_HARNESS", raising=False)
+    monkeypatch.setattr("gaius.acp.client._parse_acp_conf", lambda: None)
     monkeypatch.setattr(Path, "home", lambda: Path("/nonexistent"))
     monkeypatch.setattr(Path, "cwd", lambda: Path("/nonexistent"))
-    assert load_acp_agent_selection() == "thinking"
-    assert DEFAULT_ACP_AGENT == "thinking"
+    assert load_acp_agent_selection() == "prime-agent"
+    assert DEFAULT_ACP_AGENT == "prime-agent"
+    assert search_harness_key() == "prime-agent"
+    assert get_model_attribution("prime-agent").name == "Prime Agent"
+    assert get_model_attribution("grok-build").name == "Grok"
 
 
 def test_env_override(monkeypatch):

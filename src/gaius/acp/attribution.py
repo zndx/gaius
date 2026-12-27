@@ -40,6 +40,8 @@ MODEL_ATTRIBUTION_MAP: dict[str, ModelAttribution] = {
     "ollama": ModelAttribution("Local LLM", "🏠", None),
     "llamafile": ModelAttribution("Local LLM", "🏠", None),
     "lmstudio": ModelAttribution("Local LLM", "🏠", None),
+    # Harness name. The weight behind the facade token is not named here.
+    "prime-agent": ModelAttribution("Prime Agent", "🏠", None),
 }
 
 DEFAULT_ATTRIBUTION = ModelAttribution("AI Assistant", "🤖", None)

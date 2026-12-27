@@ -1,7 +1,8 @@
 """Agent Client Protocol (ACP) integration for Gaius.
 
-Provides ACP client for connecting to grok-build (default: local thinking
-Qwen3.8-27B via Engine/Complete; escalate with a Grok subscription).
+Provides an ACP client. The default harness is prime-agent on the
+local-heavy facade. grok-build remains available. Subscription grok
+is the escalation path.
 
 ACP (Agent Client Protocol) is JSON-RPC 2.0 over stdio, standardizing:
 - Where the agent lives in your workflow (unlike MCP which covers data/tools access)
@@ -26,6 +27,7 @@ from .client import (
     acp_agent_environ,
     write_thinking_grok_home,
     thinking_facade_url,
+    local_heavy_capability,
     ACP_AGENT_KEYS,
     DEFAULT_ACP_AGENT,
 )
@@ -84,6 +86,7 @@ __all__ = [
     "acp_agent_environ",
     "write_thinking_grok_home",
     "thinking_facade_url",
+    "local_heavy_capability",
     "ACP_AGENT_KEYS",
     "DEFAULT_ACP_AGENT",
     # Prompts

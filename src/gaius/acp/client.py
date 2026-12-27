@@ -4,13 +4,13 @@ This module provides the ACP (Agent Client Protocol) client that enables
 Gaius to delegate complex reasoning tasks to grok-build for autonomous
 health maintenance, diagnosis, and remediation.
 
-Default harness is grok-build aimed at the engine facade. The model
-token is the local-heavy capability the engine advertises (today
-``thinking``); the weight behind that token is not named here.
-``acp.agent = thinking`` is an alias of that harness. ``grok`` is the
-subscription escalation and is not the search harness. ``prime-agent``
-is the other local harness: ACP mode, provider profile aimed at the
-facade. ``vibe`` spawns only when its argv names that facade.
+Default harness is prime-agent in ACP mode, with a provider profile
+aimed at the engine facade. The model token is the local-heavy
+capability the engine advertises (today ``thinking``); the weight
+behind that token is not named here. ``thinking`` and ``grok-build``
+remain the grok-build harness. ``grok`` is the subscription escalation
+and is not the search harness. ``vibe`` spawns only when its argv names
+that facade.
 
 The client wraps the agent-client-protocol Python SDK to manage:
 - Connection lifecycle (spawn, initialize, session management)
@@ -80,11 +80,11 @@ class ACPRateLimitError(ACPConnectionError):
         self.retry_after = retry_after
 
 
-# `thinking` is the old alias of the local grok-build harness, not a weight.
-# `grok` is the subscription escalation. `prime-agent` is the other local
-# harness: Gaius writes its provider profile at the facade. `vibe` stays
-# fail-closed until its own argv names that facade.
-DEFAULT_ACP_AGENT = "thinking"
+# `prime-agent` is the default local harness: Gaius writes its provider
+# profile at the facade. `thinking` is the grok-build alias, not a weight.
+# `grok` is the subscription escalation. `vibe` stays fail-closed until
+# its own argv names that facade.
+DEFAULT_ACP_AGENT = "prime-agent"
 ACP_AGENT_KEYS = ("thinking", "grok", "grok-build", "vibe", "prime-agent")
 _LOCAL_HARNESS_KEYS = ("thinking", "grok-build")
 _PRIME_PROVIDER = "gaius"
@@ -341,10 +341,10 @@ def load_acp_agent_selection() -> str:
     Precedence:
     1. GAIUS_ACP_AGENT environment variable
     2. `acp.agent` in the HOCON config (same search paths as security config)
-    3. Default: "thinking" (grok-build on the local-heavy facade)
+    3. Default: "prime-agent" (local ACP harness on the local-heavy facade)
 
     Returns:
-        Agent key. ``thinking`` is the alias of the local grok-build harness.
+        Agent key. ``thinking`` remains the alias of the grok-build harness.
 
     Raises:
         ACPConnectionError: Unknown agent key.
@@ -569,8 +569,9 @@ def search_harness_key() -> str:
     """Harness for KB answers. Subscription grok is never the search mind.
 
     ``GAIUS_ACP_SEARCH_HARNESS`` wins. ``thinking`` is the grok-build alias.
-    An explicit ``grok`` is rejected. When the env is unset, a configured
-    subscription agent still searches through the local grok-build harness.
+    An explicit ``grok`` is rejected. When the env is unset, the configured
+    ACP agent is the search harness, except subscription ``grok`` and the
+    grok-build aliases, which still search through grok-build.
     """
     explicit = os.environ.get("GAIUS_ACP_SEARCH_HARNESS", "").strip().lower()
     if explicit:
@@ -666,9 +667,10 @@ class ACPConfig:
     Requires the grok CLI (grok-build) in PATH.
 
     Attributes:
-        agent: ACP agent key ("thinking" or "grok"). Empty = load from config
+        agent: ACP agent key. Empty = load from config
             (acp.agent in ~/.config/gaius/acp.conf, or GAIUS_ACP_AGENT env).
-            Default is thinking (grok-build on the local-heavy facade). grok is subscription escalation.
+            Default is prime-agent on the local-heavy facade. thinking is
+            grok-build. grok is subscription escalation.
         agent_command: Command to spawn the ACP agent. Empty = resolve from agent key
         agent_args: Arguments for the agent command
         agent_env: Extra environment for the spawned process (GROK_HOME for thinking)
@@ -689,10 +691,10 @@ class ACPConfig:
         The github_repo must be in the allowlist at ~/.config/gaius/acp.conf
         and must have private visibility.
     """
-    # Agent selection: "thinking" (alias of grok-build on the local-heavy
-    # facade) or "grok" (subscription escalation). Resolved in __post_init__
-    # so explicit agent_command overrides still work. The facade profile
-    # stores the capability token, not a weight name.
+    # Empty loads acp.agent, then GAIUS_ACP_AGENT, then prime-agent.
+    # thinking is the grok-build alias. grok is subscription escalation.
+    # Resolved in __post_init__. The facade profile stores the capability
+    # token, not a weight name.
     agent: str = ""
     agent_command: str = ""
     agent_args: list[str] | None = None

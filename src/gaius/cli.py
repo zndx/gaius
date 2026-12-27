@@ -1477,7 +1477,9 @@ class GaiusCLI:
         from .acp import (
             ACP_AGENT_KEYS,
             ACPConnectionError,
+            DEFAULT_ACP_AGENT,
             load_acp_agent_selection,
+            local_heavy_capability,
             resolve_acp_agent,
             thinking_facade_url,
         )
@@ -1512,7 +1514,7 @@ class GaiusCLI:
             "model": attribution.name,
             "source": (
                 "env:GAIUS_ACP_AGENT" if os.environ.get("GAIUS_ACP_AGENT")
-                else "config:acp.agent (default: thinking)"
+                else f"config:acp.agent (default: {DEFAULT_ACP_AGENT})"
             ),
         }
         try:
@@ -1524,6 +1526,9 @@ class GaiusCLI:
             status["error"] = str(e)
         if agent == "thinking":
             status["model_id"] = "gaius-thinking"
+            status["facade"] = thinking_facade_url()
+        if agent == "prime-agent":
+            status["model_id"] = local_heavy_capability()
             status["facade"] = thinking_facade_url()
         if agent == "grok":
             status["model_id"] = "grok-build"
