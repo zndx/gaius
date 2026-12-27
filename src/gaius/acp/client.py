@@ -305,6 +305,37 @@ def acp_agent_environ(agent: str) -> dict[str, str]:
     return {}
 
 
+_MCP_ENV_KEYS = (
+    "DATABASE_URL",
+    "GAIUS_DATABASE_URL",
+    "GAIUS_KB_ROOT",
+    "PGPORT",
+    "PGHOST",
+)
+
+
+def _mcp_env_variables(env_variable: Any) -> list[Any]:
+    """ACP env entries for the stdio MCP server."""
+    return [
+        env_variable(name=item["name"], value=item["value"])
+        for item in gaius_mcp_stdio_env()
+    ]
+
+
+def gaius_mcp_stdio_env() -> list[dict[str, str]]:
+    """Variables the stdio MCP server needs from this process.
+
+    prime-agent starts that server with only this list. An empty list leaves
+    HOCON on the file default. DATABASE_URL is the live postgres port when
+    devenv's allocator has moved it off the declared port.
+    """
+    return [
+        {"name": key, "value": os.environ[key]}
+        for key in _MCP_ENV_KEYS
+        if os.environ.get(key)
+    ]
+
+
 def _strip_hosted_provider_env(env: dict[str, str]) -> None:
     """Drop hosted-provider credentials from a child environment."""
     for key in list(env):
@@ -825,7 +856,7 @@ class GaiusACPClient:
                 spawn_agent_process,
                 text_block,
             )
-            from acp.schema import Implementation, McpServerStdio
+            from acp.schema import EnvVariable, Implementation, McpServerStdio
 
             logger.info(f"Connecting to ACP agent: {self.config.agent_command}")
 
@@ -1026,7 +1057,7 @@ class GaiusACPClient:
                             command="uv",
                             args=["run", "--no-sync", "python", "-m", "gaius.mcp_server"],
                             cwd=self.config.working_directory,  # type: ignore[unknown-argument] - SDK stubs missing cwd kwarg
-                            env=[],  # Empty list, not None
+                            env=_mcp_env_variables(EnvVariable),
                         ))
                     else:
                         mcp_servers.append(McpServerStdio(
@@ -1034,7 +1065,7 @@ class GaiusACPClient:
                             command=str(venv_python),
                             args=["-m", "gaius.mcp_server"],
                             cwd=self.config.working_directory,  # type: ignore[unknown-argument] - SDK stubs missing cwd kwarg
-                            env=[],  # Empty list, not None
+                            env=_mcp_env_variables(EnvVariable),
                         ))
                     logger.info("Gaius MCP server configured for ACP session")
 
