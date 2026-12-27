@@ -124,6 +124,7 @@ def render_report(payload: dict[str, Any]) -> str:
         "`stream=kb` is the lexical baseline. It does not call a model. Markdown under the knowledge base is ranked by title-token coverage, then an exact phrase, then `current/` ahead of `scratch/`, then body-token coverage. Published cards that share tokens are placed ahead of notes. The engine returns at most 8 hits, so ranks 9 and 10 are empty and nDCG@10 is computed on that shorter list.",
         "`stream=answer` spawns prime-agent with `--mode acp --provider gaius --model thinking`. The capability token is the local heavy profile on the Engine/Complete facade. prime-agent executes the IR task. It reads notes through MCP `search_kb` and `read_kb`, and live buffer rows through `search_buffer` and `read_buffer`. The reply must end with one fenced JSON citation list. The parser keeps the last fence. A path is returned only when the note exists under `archive/`, `current/`, or `scratch/`.",
         "There is no web arm and no second harness. A deadline is a recorded error and a zero score. The outer deadline for one agent turn is `max(420, max_tokens // 8 + 180)` seconds from the agent-turn token budget. A buffer answer is that one turn.",
+        "The answer turn pins the heavy endpoint. A transient embedding workload cannot evict it while the turn is open. If the reply is an endpoint failure, the suite records that error and stops. Remaining topics are not scored as empty retrievals.",
         "`stream=fmp` is not an arm. It is the CPU buffer glance and it ignores the query.",
         "",
         "## Buffer zettel and RLM",
@@ -144,6 +145,11 @@ def render_report(payload: dict[str, Any]) -> str:
         "## Scores",
         "",
         f"Macro-average, {payload['n_topics']} topics, unweighted.",
+    ]
+    if payload.get("stopped"):
+        lines.append(f"Stopped: {payload['stopped']}")
+    lines.extend(
+        [
         "",
         "| Arm | nDCG@10 | MRR@10 | Recall@5 |",
         "| --- | ---: | ---: | ---: |",
@@ -161,7 +167,8 @@ def render_report(payload: dict[str, Any]) -> str:
         "",
         "## Per topic",
         "",
-    ]
+        ]
+    )
     for topic in payload["topics"]:
         lines.append(f"### {topic['id']}")
         lines.append("")

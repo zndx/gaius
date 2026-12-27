@@ -208,6 +208,27 @@ def map_citations(prose: str, citations: list[Any]) -> list[dict[str, Any]]:
     return hits
 
 
+_ENDPOINT_DOWN = (
+    "#EP.00000016.NOTREADY",
+    "#GR.00000003.NOCAP",
+    "vLLM thinking is absent",
+)
+
+
+def heavy_endpoint_failure(text: str) -> str:
+    """Short error when the harness reply is a dead heavy endpoint.
+
+    An empty citation list is a retrieval result. This string is the
+    endpoint being stopped under the turn, and the suite stops on it.
+    """
+    body = text or ""
+    if not any(mark in body for mark in _ENDPOINT_DOWN):
+        return ""
+    if "#EP.00000016.NOTREADY" in body or "vLLM thinking is absent" in body:
+        return "#EP.00000016.NOTREADY heavy endpoint is not HEALTHY"
+    return "#GR.00000003.NOCAP heavy endpoint is not HEALTHY"
+
+
 def _pool_from_services(services: Any | None) -> Any | None:
     pool = getattr(services, "db_pool", None)
     if pool is not None:
@@ -280,10 +301,26 @@ async def collect_kb_answer(
 
         root = kb_root_from_env()
     started = now or datetime.now()
+    from gaius.acp.client import local_heavy_capability
+
+    orch = getattr(services, "orchestrator_service", None)
+    pinned = False
+    if orch is not None and hasattr(orch, "pin_endpoint"):
+        orch.pin_endpoint(local_heavy_capability())
+        pinned = True
     try:
-        raw = await ask_fn(answer_prompt(q))
-    except ACPConnectionError as exc:
-        out["note"] = str(exc)
+        try:
+            raw = await ask_fn(answer_prompt(q))
+        except ACPConnectionError as exc:
+            out["note"] = str(exc)
+            return out
+    finally:
+        if pinned:
+            orch.unpin_endpoint(local_heavy_capability())
+    failure = heavy_endpoint_failure(raw)
+    if failure:
+        out["answer"] = " ".join((raw or "").split())[:500]
+        out["note"] = failure
         return out
     prose, citations = parse_harness_reply(raw)
     hits = map_citations(prose, citations)

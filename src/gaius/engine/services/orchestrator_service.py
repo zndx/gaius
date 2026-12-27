@@ -184,6 +184,31 @@ class EndpointActivity:
         return time.time() - self.last_request_time
 
 
+def may_evict_endpoint(
+    name: str,
+    *,
+    pinned: bool,
+    baseline: bool,
+    allow_baseline_eviction: bool,
+) -> tuple[bool, str]:
+    """Whether a transient GPU job may stop this endpoint.
+
+    An answer turn pins the heavy endpoint for the whole harness call.
+    ColNomic must not take those GPUs between completions. A baseline
+    endpoint stays up for ordinary flows unless the caller explicitly
+    allows that eviction.
+    """
+    if pinned:
+        return False, (
+            f"Guru: #ORCH.00000011.PINNED {name} is held by an answer turn"
+        )
+    if baseline and not allow_baseline_eviction:
+        return False, (
+            f"Guru: #ORCH.00000010.BASELINEPROTECT {name} is a baseline endpoint"
+        )
+    return True, ""
+
+
 class OrchestratorService:
     """GPU endpoint orchestration service.
 
@@ -271,6 +296,9 @@ class OrchestratorService:
         # The reconciliation loop must skip these to avoid
         # conflicting with workload-managed restore.
         self._evicted_endpoints: set[str] = set()
+        # Answer turns pin the heavy endpoint for the whole harness call.
+        # A transient embedding job must not stop it between completions.
+        self._pinned_endpoints: dict[str, int] = {}
 
         # (2026-09-06) Endpoints whose INTENT is ceded to a coordination Activity
         # (a peer's declared run in the Signals Airflow, posture
@@ -289,6 +317,22 @@ class OrchestratorService:
         self._workload_profile = WorkloadProfilePublisher(self)
 
         logger.info("OrchestratorService initialized")
+
+    def pin_endpoint(self, name: str) -> None:
+        """Hold an endpoint against eviction until unpin_endpoint."""
+        self._pinned_endpoints[name] = self._pinned_endpoints.get(name, 0) + 1
+
+    def unpin_endpoint(self, name: str) -> None:
+        """Release one hold from pin_endpoint."""
+        left = self._pinned_endpoints.get(name, 0) - 1
+        if left > 0:
+            self._pinned_endpoints[name] = left
+        else:
+            self._pinned_endpoints.pop(name, None)
+
+    def endpoint_pinned(self, name: str) -> bool:
+        """True while an answer turn holds this endpoint."""
+        return self._pinned_endpoints.get(name, 0) > 0
 
     async def start(self) -> None:
         """Start the orchestrator service."""
@@ -2082,13 +2126,16 @@ class OrchestratorService:
             proc_gpus = set(proc.gpu_ids) if proc.gpu_ids else set()
             if proc_gpus & target_gpus:
                 # This endpoint uses one of our target GPUs
-                if proc_name in baseline_endpoints and not allow_baseline_eviction:
-                    # Protect baseline endpoints for flow workloads (Docling, etc.)
-                    # But allow eviction for user-interactive workloads (VectorSearch)
+                allowed, reason = may_evict_endpoint(
+                    proc_name,
+                    pinned=self.endpoint_pinned(proc_name),
+                    baseline=proc_name in baseline_endpoints,
+                    allow_baseline_eviction=allow_baseline_eviction,
+                )
+                if not allowed:
                     logger.warning(
-                        f"Refusing to evict baseline endpoint {proc_name} (GPUs {proc.gpu_ids}) "
-                        f"for workload {workload_id}. Flow should use non-overlapping GPUs. "
-                        f"Guru: #ORCH.00000010.BASELINEPROTECT"
+                        f"Refusing to evict endpoint {proc_name} (GPUs {proc.gpu_ids}) "
+                        f"for workload {workload_id}. {reason}"
                     )
                     continue
 

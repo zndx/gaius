@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from gaius.core.budgets import AGENT_TURN_MAX_TOKENS
+from gaius.engine.services.kb_answer import heavy_endpoint_failure
 from gaius.ir.metrics import macro_average, score_ranking
 from gaius.ir.qrels import (
     count_relevant,
@@ -179,6 +180,7 @@ async def run_suite(*, publish: bool = True) -> dict[str, Any]:
     topics.extend(adapted)
     home = _prime_home()
     scored: list[dict[str, Any]] = []
+    stopped = ""
     for topic in topics:
         arms: dict[str, Any] = {}
         for stream in topic["order"]:
@@ -189,6 +191,13 @@ async def run_suite(*, publish: bool = True) -> dict[str, Any]:
             started = time.time()
             trial = await search_grpc(topic["query"], stream, timeout=timeout)
             wall = time.time() - started
+            failure = heavy_endpoint_failure(
+                f"{trial.get('note') or ''}\n{trial.get('answer') or ''}"
+            )
+            if failure and not trial["error"]:
+                trial["error"] = failure
+            if stream == "answer" and failure:
+                stopped = failure
             if stream == "answer":
                 await asyncio.sleep(1)
             gains = [] if trial["error"] else gains_for(topic, trial["hits"], kb_root)
@@ -222,6 +231,8 @@ async def run_suite(*, publish: bool = True) -> dict[str, Any]:
                     wall_s=wall,
                 )
             arms[stream] = record
+            if stopped:
+                break
         scored.append(
             {
                 "id": topic["id"],
@@ -231,6 +242,8 @@ async def run_suite(*, publish: bool = True) -> dict[str, Any]:
                 "arms": arms,
             }
         )
+        if stopped:
+            break
     macro = {
         arm: macro_average(
             [
@@ -242,7 +255,8 @@ async def run_suite(*, publish: bool = True) -> dict[str, Any]:
         for arm in ("kb", "answer")
     }
     payload: dict[str, Any] = {
-        "ok": bool(buffer_adapt.get("ok")),
+        "ok": bool(buffer_adapt.get("ok")) and not stopped,
+        "stopped": stopped,
         "engine": _engine_addr(),
         "deadline_s": answer_deadline_s(1),
         "n_topics": len(scored),

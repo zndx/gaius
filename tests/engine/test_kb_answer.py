@@ -199,6 +199,39 @@ async def test_harness_failure_is_an_honest_note():
 
 
 @pytest.mark.asyncio
+async def test_dead_endpoint_reply_is_not_scored_as_no_citations():
+    class Orch:
+        def __init__(self):
+            self.events: list[tuple[str, str]] = []
+
+        def pin_endpoint(self, name: str) -> None:
+            self.events.append(("pin", name))
+
+        def unpin_endpoint(self, name: str) -> None:
+            self.events.append(("unpin", name))
+
+    orch = Orch()
+
+    class Services:
+        orchestrator_service = orch
+
+    async def ask(_prompt):
+        assert orch.events == [("pin", "thinking")]
+        return (
+            "Engine/Complete failed (thinking @ 127.0.0.1:50051). "
+            "Guru: #GR.00000003.NOCAP "
+            "vLLM thinking is absent, not HEALTHY. "
+            "Guru: #EP.00000016.NOTREADY"
+        )
+
+    out = await collect_kb_answer("Introducing Agent World Model", ask=ask, services=Services())
+    assert out["hits"] == []
+    assert "no citations" not in out["note"]
+    assert out["note"] == "#EP.00000016.NOTREADY heavy endpoint is not HEALTHY"
+    assert orch.events == [("pin", "thinking"), ("unpin", "thinking")]
+
+
+@pytest.mark.asyncio
 async def test_empty_answer_query_does_not_call_the_harness():
     async def ask(_prompt):
         raise AssertionError("harness")
