@@ -34,6 +34,7 @@ logger = logging.getLogger(__name__)
 AUTHORIZE_URL = "https://x.com/i/oauth2/authorize"
 TOKEN_URL = "https://api.x.com/2/oauth2/token"
 USERS_ME_URL = "https://api.x.com/2/users/me"
+OAUTH_GO_ORIGIN = "https://gaius.zndx.org/x-go"
 
 
 class XOAuthError(Exception):
@@ -153,6 +154,16 @@ class XTokens:
     def needs_refresh(self) -> bool:
         """Check if token needs refresh."""
         return self.is_expired and self.refresh_token is not None
+
+
+def oauth_go_url(state: str) -> str:
+    """Short link the QR encodes. The worker redirects it to the X authorize URL."""
+    return f"{OAUTH_GO_ORIGIN}/{state}"
+
+
+def is_x_authorize_url(url: str) -> bool:
+    """True when a stored redirect target is the X authorize endpoint."""
+    return url.startswith(f"{AUTHORIZE_URL}?")
 
 
 def generate_pkce_pair() -> tuple[str, str]:

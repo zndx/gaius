@@ -54,6 +54,20 @@ Token: e92f68d6a291100fe760a6f1352e97d7543d5f3537f5ab4743d25a2029e6e4a8
   return c.text(verificationText);
 });
 
+// Short sign-in link. The QR encodes this. The full X authorize URL,
+// including the PKCE challenge, is stored by the engine under oauth-go/<state>.
+app.get('/x-go/:state', async (c) => {
+  const state = c.req.param('state');
+  if (!/^[A-Za-z0-9_-]{8,128}$/.test(state)) {
+    return c.text('Invalid sign-in link.', 400);
+  }
+  const target = await c.env.GAIUS_SESSIONS.get(`oauth-go/${state}`);
+  if (!target || !target.startsWith('https://x.com/i/oauth2/authorize?')) {
+    return c.text('This sign-in link has expired. Start X bookmarks auth again.', 404);
+  }
+  return c.redirect(target, 302);
+});
+
 // OAuth callback route for X (Twitter)
 app.get('/x-callback', handleOAuthCallback);
 

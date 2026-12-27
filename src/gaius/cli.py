@@ -13103,16 +13103,20 @@ Examples:
                 ])
             else:
                 lines.extend([
-                    "3. After authorization, copy the code from the callback page.",
+                    "3. Approve on your phone. Gaius reads the result from Cloudflare.",
+                    "",
+                ])
+
+            if is_localhost:
+                lines.extend([
+                    "4. Complete authentication:",
+                    "",
+                    "   /x-bookmarks auth complete <YOUR_CODE>",
                     "",
                 ])
 
             lines.extend([
-                "4. Complete authentication:",
-                "",
-                "   /x-bookmarks auth complete <YOUR_CODE>",
-                "",
-                "Note: Authorization expires in 10 minutes.",
+                "Note: The sign-in link expires in 10 minutes.",
                 f"Callback: {redirect_uri}",
             ])
 

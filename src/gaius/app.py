@@ -79,10 +79,10 @@ def _generate_qr_ascii(url: str) -> str:
         import io
         import qrcode
         qr = qrcode.QRCode(
-            version=1,
-            error_correction=qrcode.constants.ERROR_CORRECT_L,
+            version=None,
+            error_correction=qrcode.constants.ERROR_CORRECT_M,
             box_size=1,
-            border=1,
+            border=2,
         )
         qr.add_data(url)
         qr.make(fit=True)
@@ -135,7 +135,9 @@ class QRCodeModal(ModalScreen):
     }
 
     QRCodeModal #qr-display {
-        text-align: center;
+        text-align: left;
+        width: auto;
+        height: auto;
         color: black;
         background: white;
         padding: 0;
@@ -5240,29 +5242,26 @@ Unknown subcommand: {subcommand}
    Look at your browser's address bar - it will show:
    `http://localhost:8765/callback?code=XXXXX&state=YYYYY`
 
-   Copy the value after `code=` (up to the & or end of URL)."""
+   Copy the value after `code=` (up to the & or end of URL).
+
+**4. Complete authentication:**
+
+Run: `/x-bookmarks auth complete <YOUR_CODE>`"""
                 else:
-                    callback_instructions = "3. After authorization, copy the code from the callback page."
+                    callback_instructions = """3. Approve on your phone.
+   This window closes when the sign-in finishes."""
 
                 output = f"""# X Bookmarks OAuth Authentication
 
-**1. Open this URL in your browser:**
-
-```
-{auth_url}
-```
+**1. Scan the QR code with your phone**
 
 **2. Log in to X and authorize Gaius**
 
 **{callback_instructions}**
 
-**4. Complete authentication:**
-
-Run: `/x-bookmarks auth complete <YOUR_CODE>`
-
 ---
 
-**Note:** Authorization expires in 10 minutes.
+**Note:** The sign-in link expires in 10 minutes.
 
 **Callback:** `{redirect_uri}`
 

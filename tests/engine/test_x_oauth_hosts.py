@@ -14,6 +14,8 @@ from gaius.auth.x_oauth import (
     XOAuthError,
     exchange_code_for_token,
     get_authorization_url,
+    is_x_authorize_url,
+    oauth_go_url,
     refresh_access_token,
 )
 
@@ -31,6 +33,33 @@ def test_authorize_url_uses_the_current_host() -> None:
     assert "code_challenge_method=S256" in url
     assert "client_id=client" in url
     assert verifier
+
+
+def test_short_sign_in_link_is_what_the_qr_encodes() -> None:
+    short = oauth_go_url("state-1")
+    assert short == "https://gaius.zndx.org/x-go/state-1"
+    assert len(short) < 80
+    full, _verifier = get_authorization_url(
+        "state-1",
+        XOAuthConfig(
+            client_id="client",
+            client_secret="secret",
+            redirect_uri="https://gaius.zndx.org/x-callback",
+            scopes=["bookmark.read", "users.read", "tweet.read", "offline.access"],
+        ),
+    )
+    assert is_x_authorize_url(full)
+    assert not is_x_authorize_url(short)
+    assert "code_challenge=" in full
+
+
+def test_qr_for_the_short_link_stays_narrow() -> None:
+    from gaius.app import _generate_qr_ascii
+
+    qr = _generate_qr_ascii(oauth_go_url("state-1"))
+    lines = [line for line in qr.splitlines() if line]
+    assert lines
+    assert max(len(line) for line in lines) < 50
 
 
 def test_token_and_user_hosts() -> None:

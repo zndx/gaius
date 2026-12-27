@@ -208,6 +208,7 @@ class XOAuthClient:
 | `#XB.00000002.TOKENEXP` | Token expired, no refresh token | Re-run `/x-bookmarks auth` |
 | `#XB.00000003.NOCLIENT` | X_API_CLIENT_ID not configured | Set environment variable |
 | `#XB.00000005.APIERROR` | X API error | Check X Developer Portal status |
+| `#XB.00000015.NOGO` | Short sign-in link was not published | Check Cloudflare KV credentials |
 
 ## Security Considerations
 

@@ -16,6 +16,7 @@ Guru Meditation Codes:
 - #XB.00000011.NOFOLDER: Folders endpoint not available (403) - feature disabled
 - #XB.00000012.FOLDERFAIL: Folders fetch failed (non-403 error)
 - #XB.00000013.BOOKMARKFAIL: Failed to fetch bookmarks for folder
+- #XB.00000015.NOGO: Could not publish the short sign-in link
 """
 
 
@@ -370,12 +371,68 @@ class XBookmarksService:
                 verifier,
             )
 
+        try:
+            short = await self._publish_oauth_go(state, url)
+        except Exception:
+            async with self._pool.acquire() as conn:
+                await conn.execute("DELETE FROM x_oauth_pending WHERE state = $1", state)
+            raise
+
         logger.info(
             "OAuth auth URL generated app=%s state=%s...",
             self.oauth_client.config.app,
             state[:8],
         )
-        return url, state, verifier
+        return short, state, verifier
+
+    async def _publish_oauth_go(self, state: str, authorize_url: str) -> str:
+        """Store the X authorize URL and return the short link the QR encodes.
+
+        A terminal QR of the full authorize URL is wide enough to lose the
+        PKCE challenge while the state still scans. The phone then reaches
+        the callback with a code X will not exchange.
+        """
+        from gaius.auth.x_oauth import is_x_authorize_url, oauth_go_url
+        from gaius.core.config import get_config
+        import os
+
+        if not is_x_authorize_url(authorize_url):
+            raise XOAuthError(
+                "Refusing to publish a sign-in link that is not the X authorize URL.",
+                guru_code="#XB.00000015.NOGO",
+            )
+
+        cf_cfg = get_config().cloudflare
+        namespace_id = os.environ.get("CLOUDFLARE_KV_NAMESPACE_ID")
+        if not all([cf_cfg.account_id, cf_cfg.api_token, namespace_id]):
+            raise XOAuthError(
+                "Cloudflare KV is not configured for the sign-in link.\n"
+                "  Set CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN,\n"
+                "  and CLOUDFLARE_KV_NAMESPACE_ID.",
+                guru_code="#XB.00000015.NOGO",
+            )
+
+        key = f"oauth-go/{state}"
+        async with httpx.AsyncClient() as client:
+            response = await client.put(
+                f"https://api.cloudflare.com/client/v4/accounts/{cf_cfg.account_id}"
+                f"/storage/kv/namespaces/{namespace_id}/values/{key}",
+                headers={"Authorization": f"Bearer {cf_cfg.api_token}"},
+                content=authorize_url.encode(),
+                params={"expiration_ttl": "600"},
+                timeout=15.0,
+            )
+
+        if response.status_code not in (200, 204):
+            raise XOAuthError(
+                "Could not publish the sign-in link.\n"
+                f"  Cloudflare returned {response.status_code}.\n"
+                "  Check the KV token and namespace.",
+                guru_code="#XB.00000015.NOGO",
+            )
+
+        logger.info("Published OAuth redirect state=%s...", state[:8])
+        return oauth_go_url(state)
 
     async def complete_auth(self, code: str, verifier: str | None = None) -> dict[str, Any]:
         """Complete OAuth flow with authorization code.
@@ -539,6 +596,11 @@ class XBookmarksService:
                                 )
 
                                 if "error" not in result:
+                                    async with self._pool.acquire() as conn:
+                                        await conn.execute(
+                                            "DELETE FROM x_oauth_pending WHERE state = $1",
+                                            state,
+                                        )
                                     logger.info("Deleted OAuth code from KV after successful auth")
                                     self._emit_event("XB_AUTH_COMPLETED", {
                                         "user_id": result.get("user_id", ""),
