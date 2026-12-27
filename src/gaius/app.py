@@ -119,6 +119,13 @@ class QRCodeModal(ModalScreen):
         border: thick $primary;
     }
 
+    QRCodeModal #qr-row {
+        width: 100%;
+        height: auto;
+        align: center middle;
+        background: white;
+    }
+
     QRCodeModal #modal-title {
         text-align: center;
         text-style: bold;
@@ -181,7 +188,8 @@ class QRCodeModal(ModalScreen):
         with Vertical():
             yield Static(self._title, id="modal-title")
             yield Static("Scan with your camera app", id="modal-instructions")
-            yield Static(self._qr_ascii, id="qr-display")
+            with Horizontal(id="qr-row"):
+                yield Static(self._qr_ascii, id="qr-display")
             yield Static(self._url, id="url-display")
             with Horizontal():
                 yield Button("Close [Esc]", id="close-button", variant="primary")
