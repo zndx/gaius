@@ -26,6 +26,12 @@ from typing import Any
 import asyncpg
 import httpx
 
+# Current X API hosts. Authorization codes expire 30 seconds after the
+# user approves them, so the caller must exchange immediately.
+AUTHORIZE_URL = "https://x.com/i/oauth2/authorize"
+TOKEN_URL = "https://api.x.com/2/oauth2/token"
+USERS_ME_URL = "https://api.x.com/2/users/me"
+
 
 class XOAuthError(Exception):
     """X OAuth-related errors with Guru Meditation codes."""
@@ -147,8 +153,7 @@ def get_authorization_url(state: str, config: XOAuthConfig | None = None) -> tup
         "code_challenge_method": "S256",
     }
 
-    base_url = "https://twitter.com/i/oauth2/authorize"
-    url = f"{base_url}?{urllib.parse.urlencode(params)}"
+    url = f"{AUTHORIZE_URL}?{urllib.parse.urlencode(params)}"
 
     return url, code_verifier
 
@@ -190,7 +195,7 @@ async def exchange_code_for_token(
 
     async with httpx.AsyncClient() as client:
         response = await client.post(
-            "https://api.twitter.com/2/oauth2/token",
+            TOKEN_URL,
             data=data,
             headers=headers,
             timeout=30.0,
@@ -239,7 +244,7 @@ async def refresh_access_token(
 
     async with httpx.AsyncClient() as client:
         response = await client.post(
-            "https://api.twitter.com/2/oauth2/token",
+            TOKEN_URL,
             data=data,
             headers=headers,
             timeout=30.0,
@@ -266,7 +271,7 @@ async def get_user_info(access_token: str) -> dict[str, Any]:
     """
     async with httpx.AsyncClient() as client:
         response = await client.get(
-            "https://api.twitter.com/2/users/me",
+            USERS_ME_URL,
             headers={"Authorization": f"Bearer {access_token}"},
             timeout=30.0,
         )

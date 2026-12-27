@@ -702,6 +702,13 @@ class InitPanel(Widget):
 
             logger.warning(f"XB auth failed: {error_msg}")
 
+            # The phone already left the consent screen. Leave the QR up only
+            # while the exchange is still in flight.
+            from ..app import QRCodeModal
+            if isinstance(self.app.screen, QRCodeModal):
+                self.app.screen.dismiss()
+                span.add_event("xb.qr_modal.dismissed")
+
     def _handle_xb_status_changed(
         self, init_state: InitializationState, data: dict | None
     ) -> None:

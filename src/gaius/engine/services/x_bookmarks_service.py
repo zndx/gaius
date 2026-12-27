@@ -523,28 +523,30 @@ class XBookmarksService:
                             if code:
                                 logger.info(f"Found OAuth code in KV for state={state[:8]}...")
 
-                                # Complete the auth
+                                # Complete the auth. The code lives 30 seconds and works once.
                                 result = await self.complete_auth_by_state(code, state)
+                                await client.delete(
+                                    f"https://api.cloudflare.com/client/v4/accounts/{account_id}"
+                                    f"/storage/kv/namespaces/{namespace_id}/values/{kv_key}",
+                                    headers={
+                                        "Authorization": f"Bearer {api_token}",
+                                    },
+                                    timeout=10.0,
+                                )
 
                                 if "error" not in result:
-                                    # Delete the KV entry after successful auth
-                                    await client.delete(
-                                        f"https://api.cloudflare.com/client/v4/accounts/{account_id}"
-                                        f"/storage/kv/namespaces/{namespace_id}/values/{kv_key}",
-                                        headers={
-                                            "Authorization": f"Bearer {api_token}",
-                                        },
-                                        timeout=10.0,
-                                    )
                                     logger.info("Deleted OAuth code from KV after successful auth")
-
-                                    # Emit XB_AUTH_COMPLETED event for real-time TUI update
                                     self._emit_event("XB_AUTH_COMPLETED", {
                                         "user_id": result.get("user_id", ""),
                                         "username": result.get("username", ""),
                                     })
                                 else:
-                                    # Emit XB_AUTH_FAILED event
+                                    async with self._pool.acquire() as conn:
+                                        await conn.execute(
+                                            "DELETE FROM x_oauth_pending WHERE state = $1",
+                                            state,
+                                        )
+                                    logger.info("Dropped spent OAuth code after exchange failure")
                                     self._emit_event("XB_AUTH_FAILED", {
                                         "error": result.get("error", "Unknown error"),
                                     })
@@ -1568,7 +1570,7 @@ class XBookmarksService:
         async with httpx.AsyncClient() as client:
             while True:
                 # Build request URL
-                url = f"https://api.twitter.com/2/users/{user_id}/bookmarks"
+                url = f"https://api.x.com/2/users/{user_id}/bookmarks"
                 params = {
                     "max_results": str(self._config.sync_batch_size),
                     "tweet.fields": "created_at,author_id,text,entities",
@@ -2008,32 +2010,19 @@ class XBookmarksService:
             return count > 0
 
     async def _queue_processor_loop(self) -> None:
-        """Background loop to process queued requests and poll for OAuth codes."""
-        # OAuth polling state - only poll when auth is potentially active
-        oauth_poll_interval = 5  # seconds between KV polls during active auth
-        no_auth_check_interval = 30  # seconds between DB checks when no auth active
-        last_auth_check = 0.0
-        has_pending = False
+        """Background loop to process queued requests and poll for OAuth codes.
 
+        X expires an authorization code 30 seconds after the user approves it.
+        A pending login is polled every second, ahead of the sync queue, so the
+        Cloudflare code is exchanged inside that window.
+        """
         while self._running:
+            has_pending = False
             try:
-                # Process regular sync queue
-                await self._process_queue()
+                has_pending = await self._has_pending_auth()
             except Exception as e:
-                logger.error(f"Queue processing error: {e}")
+                logger.debug(f"Pending auth check error: {e}")
 
-            # Check for pending auth flows periodically
-            import time
-            now = time.time()
-            if now - last_auth_check > no_auth_check_interval or has_pending:
-                last_auth_check = now
-                try:
-                    has_pending = await self._has_pending_auth()
-                except Exception as e:
-                    logger.debug(f"Pending auth check error: {e}")
-                    has_pending = False
-
-            # Only poll KV if there's an active auth flow
             if has_pending:
                 try:
                     result = await self.poll_kv_for_pending_auth()
@@ -2041,15 +2030,16 @@ class XBookmarksService:
                         logger.info(
                             f"OAuth completed via KV polling: user={result.get('username')}"
                         )
-                        # Auth completed, re-check pending status
-                        has_pending = await self._has_pending_auth()
                 except Exception as e:
                     logger.debug(f"OAuth KV poll error: {e}")
-                # Fast poll during active auth
-                await asyncio.sleep(oauth_poll_interval)
-            else:
-                # Slow poll when no auth pending
-                await asyncio.sleep(no_auth_check_interval)
+                await asyncio.sleep(1)
+                continue
+
+            try:
+                await self._process_queue()
+            except Exception as e:
+                logger.error(f"Queue processing error: {e}")
+            await asyncio.sleep(5)
 
     async def _auto_sync_listener_loop(self) -> None:
         """Background loop to listen for pg_notify auto-sync triggers.
