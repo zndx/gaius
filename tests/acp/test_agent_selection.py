@@ -132,8 +132,13 @@ def test_prime_agent_uses_the_local_facade(tmp_path, monkeypatch):
     assert "Qwen" not in models
     assert "Inkling" not in models
     assert '"defaultProvider": "gaius"' in settings
+    home = tmp_path / "home"
+    home.chmod(0o775)
+    (home / "sessions").chmod(0o775)
     env = acp_agent_environ("prime-agent")
-    assert env["PRIME_AGENT_CODING_AGENT_DIR"] == str(tmp_path / "home")
+    assert env["PRIME_AGENT_CODING_AGENT_DIR"] == str(home)
+    assert home.stat().st_mode & 0o777 == 0o700
+    assert (home / "sessions").stat().st_mode & 0o777 == 0o700
     assert env["DO_NOT_TRACK"] == "1"
     assert env["PRIME_AGENT_DAEMON_SOCKET"] == str(tmp_path / "home" / "daemon.sock")
     assert "PRIME_AGENT_KERNEL_PYTHON" not in env

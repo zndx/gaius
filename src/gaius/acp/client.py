@@ -219,6 +219,11 @@ def write_prime_agent_home(dest: Path | None = None) -> Path:
         )
     dest.mkdir(parents=True, exist_ok=True)
     (dest / "sessions").mkdir(exist_ok=True)
+    # prime-agent refuses to bind daemon.sock when this directory is
+    # group- or world-writable, then the ACP parent waits out the connect
+    # timeout. A umask of 002 creates 0775. 0700 is the mode it accepts.
+    os.chmod(dest, 0o700)
+    os.chmod(dest / "sessions", 0o700)
     capability = local_heavy_capability()
     models = {
         "providers": {
