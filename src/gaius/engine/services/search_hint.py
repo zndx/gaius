@@ -1,15 +1,23 @@
-"""ServerQuery SEARCH — Gaius KB + Brave web, no GPU vector load.
+"""ServerQuery SEARCH.
 
-AgentRTC looks things up on interrupt without evicting thinking. Empty
-hits plus `note` is honest (no key, no matches, store error).
+``kb``, ``web``, and ``all`` are lexical: KB markdown, published cards,
+and Brave. No model. AgentRTC interrupts use that path so a voice lookup
+stays off local heavy inference.
+
+``answer`` spawns the configured ACP harness. The harness reads the KB
+through its tools. This module does not call Engine/Complete.
+
+Empty hits plus ``note`` is honest (no key, no matches, harness down).
 """
 from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from gaius.engine.services.buffer_hint import BUFFER_STREAMS, collect_buffer
+from gaius.engine.services.kb_answer import collect_kb_answer
 
 log = logging.getLogger("gaius.engine.services.search_hint")
 
@@ -91,9 +99,12 @@ async def collect_search(
     stream: str = "",
     limit: int = 0,
     services: Any | None = None,
+    answer_ask: Callable[[str], Awaitable[str]] | None = None,
 ) -> dict[str, Any]:
     q = " ".join((query or "").split())
     kind = (stream or "all").strip().lower() or "all"
+    if kind == "answer":
+        return await collect_kb_answer(query, ask=answer_ask)
     if kind in BUFFER_STREAMS:
         return await collect_buffer(services, stream=kind, limit=limit)
     if kind not in ("kb", "web", "all"):
@@ -180,6 +191,7 @@ def to_proto(d: dict[str, Any]):
         query=str(d.get("query") or ""),
         stream=str(d.get("stream") or ""),
         note=str(d.get("note") or ""),
+        answer=str(d.get("answer") or ""),
     )
     for h in d.get("hits") or []:
         hint.hits.add(
@@ -188,5 +200,7 @@ def to_proto(d: dict[str, Any]):
             snippet=str(h.get("snippet") or ""),
             source=str(h.get("source") or ""),
             score=float(h.get("score") or 0.0),
+            start_index=int(h.get("start_index") or 0),
+            end_index=int(h.get("end_index") or 0),
         )
     return hint

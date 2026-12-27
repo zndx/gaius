@@ -1023,8 +1023,11 @@ def attach_local_note(resp: zpb.ServerQueryResponse, note_id: str) -> None:
         note = get_note(kb_root_from_env(), note_id)
     except (SummaryLineupError, OSError):
         return
+    from gaius.engine.services.kb_answer import split_note_body
+
+    body, links = split_note_body(note.id, note.body, list(note.links))
     resp.note.id = note.id
     resp.note.title = note.title
-    resp.note.body = note.body
-    resp.note.links.extend(note.links)
+    resp.note.body = body
+    resp.note.links.extend(links)
     resp.note.origin_project = note.origin_project or "gaius"

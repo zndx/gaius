@@ -4,9 +4,12 @@ This module provides the ACP (Agent Client Protocol) client that enables
 Gaius to delegate complex reasoning tasks to grok-build for autonomous
 health maintenance, diagnosis, and remediation.
 
-Default agent is local thinking (Qwen3.8-27B via Engine/Complete).
-Escalation is grok-build with a Grok subscription. Mistral is not on
-the roster.
+Default harness is grok-build aimed at the engine facade. The model
+token is the local-heavy capability the engine advertises (today
+``thinking``); the weight behind that token is not named here.
+``acp.agent = thinking`` is an alias of that harness. ``grok`` is the
+subscription escalation and is not the search harness. ``vibe`` and
+``prime-agent`` spawn only when their binary is aimed at the facade.
 
 The client wraps the agent-client-protocol Python SDK to manage:
 - Connection lifecycle (spawn, initialize, session management)
@@ -76,10 +79,24 @@ class ACPRateLimitError(ACPConnectionError):
         self.retry_after = retry_after
 
 
-# Roster: local thinking (default) and subscription grok-build (escalate).
-# Selected via `acp.agent` in ~/.config/gaius/acp.conf or GAIUS_ACP_AGENT.
+# `thinking` is the old alias of the local grok-build harness, not a weight.
+# `grok` is the subscription escalation. vibe and prime-agent are facade
+# harnesses and fail closed until they are aimed at Engine/Complete.
 DEFAULT_ACP_AGENT = "thinking"
-ACP_AGENT_KEYS = ("thinking", "grok")
+ACP_AGENT_KEYS = ("thinking", "grok", "grok-build", "vibe", "prime-agent")
+_LOCAL_HARNESS_KEYS = ("thinking", "grok-build")
+_FACADE_HARNESS_BIN_ENV = {
+    "vibe": "GAIUS_ACP_VIBE_BIN",
+    "prime-agent": "GAIUS_ACP_PRIME_AGENT_BIN",
+}
+_FACADE_HARNESS_ARGS_ENV = {
+    "vibe": "GAIUS_ACP_VIBE_ARGS",
+    "prime-agent": "GAIUS_ACP_PRIME_AGENT_ARGS",
+}
+_FACADE_HARNESS_HOCON = {
+    "vibe": "acp.vibe_bin",
+    "prime-agent": "acp.prime_agent_bin",
+}
 
 
 def _repo_root() -> Path:
@@ -88,6 +105,17 @@ def _repo_root() -> Path:
         if val:
             return Path(val)
     return Path.cwd()
+
+
+def local_heavy_capability() -> str:
+    """Capability token Engine/Complete advertises for local heavy inference.
+
+    The weight behind the token is the engine's business. Harness profiles
+    store this token. ``GAIUS_LOCAL_HEAVY_CAPABILITY`` overrides it when the
+    engine moves the advertisement.
+    """
+    token = os.environ.get("GAIUS_LOCAL_HEAVY_CAPABILITY", "").strip()
+    return token or "thinking"
 
 
 def thinking_facade_url() -> str:
@@ -120,25 +148,26 @@ def write_thinking_grok_home(dest: Path | None = None) -> Path:
         dest = Path(override) if override else _repo_root() / "build/dev/.gaius-acp-grok"
     dest.mkdir(parents=True, exist_ok=True)
     base = thinking_facade_url()
+    capability = local_heavy_capability()
     toml = f"""
 [models]
 default = "gaius-thinking"
 max_retries = 2
 
 [agent]
-system_prompt_label = "Qwen3.8-27B on Gaius Engine"
+system_prompt_label = "local heavy inference (Engine/Complete)"
 
 [model.gaius-thinking]
-model = "thinking"
+model = "{capability}"
 base_url = "{base}"
-name = "Gaius thinking (Engine/Complete)"
+name = "Gaius local heavy (Engine/Complete)"
 api_key = "gaius"
 api_backend = "chat_completions"
 context_window = {THINKING_CONTEXT_WINDOW}
 max_completion_tokens = {AGENT_TURN_MAX_TOKENS}
 inference_idle_timeout_secs = {ACP_INFERENCE_IDLE_TIMEOUT_S}
 max_retries = 2
-system_prompt_label = "Qwen3.8-27B on Gaius Engine"
+system_prompt_label = "local heavy inference (Engine/Complete)"
 
 [ui]
 permission_mode = "always-approve"
@@ -153,7 +182,7 @@ remote_fetch = false
 
 def acp_agent_environ(agent: str) -> dict[str, str]:
     """Extra env for the spawned ACP process (GROK_HOME for thinking)."""
-    if agent == "thinking":
+    if agent in _LOCAL_HARNESS_KEYS:
         return {"GROK_HOME": str(write_thinking_grok_home())}
     return {}
 
@@ -190,10 +219,10 @@ def load_acp_agent_selection() -> str:
     Precedence:
     1. GAIUS_ACP_AGENT environment variable
     2. `acp.agent` in the HOCON config (same search paths as security config)
-    3. Default: "thinking" (grok-build on local Qwen3.8-27B)
+    3. Default: "thinking" (grok-build on the local-heavy facade)
 
     Returns:
-        Agent key ("thinking" or "grok")
+        Agent key. ``thinking`` is the alias of the local grok-build harness.
 
     Raises:
         ACPConnectionError: Unknown agent key.
@@ -213,8 +242,9 @@ def load_acp_agent_selection() -> str:
         raise ACPConnectionError(
             f"Unknown ACP agent '{agent}' (#ACP.00000011.BADAGENT)\n"
             f"  Valid values: {', '.join(ACP_AGENT_KEYS)}\n"
-            f"  thinking = grok-build on local Qwen3.8-27B (default)\n"
-            f"  grok     = grok-build with Grok subscription (escalate)\n"
+            f"  thinking / grok-build = grok-build on the local-heavy facade\n"
+            f"  grok = subscription escalation, not the search harness\n"
+            f"  vibe / prime-agent = ACP harnesses aimed at that same facade\n"
             f"  Set acp.agent in ~/.config/gaius/acp.conf or GAIUS_ACP_AGENT"
         )
     return agent
@@ -257,6 +287,94 @@ def _grok_bin() -> str:
     )
 
 
+def _resolve_facade_harness(agent: str) -> tuple[str, list[str]]:
+    """Spawn vibe or prime-agent only when it is aimed at the local facade.
+
+    A missing binary, a binary that does not start, or arguments that do
+    not mention the facade URL fail closed. There is no fall-through to
+    grok-build or to a hosted model.
+    """
+    import shlex
+    import shutil
+    import subprocess
+
+    hocon = _parse_acp_conf()
+    explicit = ""
+    if hocon is not None:
+        explicit = str(hocon.get(_FACADE_HARNESS_HOCON[agent], "") or "").strip()
+    if not explicit:
+        explicit = os.environ.get(_FACADE_HARNESS_BIN_ENV[agent], "").strip()
+    path = explicit or (shutil.which(agent) or "")
+    if not path or not (os.path.isfile(path) and os.access(path, os.X_OK)):
+        raise ACPConnectionError(
+            f"{agent} is not installed (#ACP.00000012.AGENTMISSING)\n"
+            f"  It is a search harness only when its binary speaks ACP stdio\n"
+            f"  to the local-heavy facade. Gaius will not substitute another harness\n"
+            f"  or a hosted model.\n"
+            f"  Set {_FACADE_HARNESS_BIN_ENV[agent]} when the binary is outside PATH."
+        )
+    try:
+        probe = subprocess.run(
+            [path, "--version"],
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+        err = (probe.stderr or probe.stdout or b"").decode(errors="replace")[:240]
+        started = probe.returncode == 0
+    except (OSError, subprocess.TimeoutExpired) as e:
+        err = str(e)
+        started = False
+    if not started:
+        raise ACPConnectionError(
+            f"{agent} does not start (#ACP.00000012.AGENTMISSING)\n"
+            f"  {err}\n"
+            f"  Refusing a hosted-model fallback."
+        )
+    args_raw = os.environ.get(_FACADE_HARNESS_ARGS_ENV[agent], "").strip()
+    facade = thinking_facade_url()
+    if facade not in args_raw:
+        raise ACPConnectionError(
+            f"{agent} is not aimed at the local-heavy facade "
+            f"(#ACP.00000012.AGENTMISSING)\n"
+            f"  Facade: {facade}\n"
+            f"  Set {_FACADE_HARNESS_ARGS_ENV[agent]} to the ACP stdio arguments, "
+            f"including that base URL.\n"
+            f"  Refusing a hosted model."
+        )
+    return path, shlex.split(args_raw)
+
+
+def search_harness_key() -> str:
+    """Harness for KB answers. Subscription grok is never the search mind.
+
+    ``GAIUS_ACP_SEARCH_HARNESS`` wins. ``thinking`` is the grok-build alias.
+    An explicit ``grok`` is rejected. When the env is unset, a configured
+    subscription agent still searches through the local grok-build harness.
+    """
+    explicit = os.environ.get("GAIUS_ACP_SEARCH_HARNESS", "").strip().lower()
+    if explicit:
+        if explicit == "thinking":
+            return "grok-build"
+        if explicit == "grok":
+            raise ACPConnectionError(
+                "Subscription grok is not the KB search harness "
+                "(#ACP.00000011.BADAGENT)\n"
+                "  Use grok-build, vibe, or prime-agent. The mind is the "
+                "local-heavy facade."
+            )
+        if explicit not in ("grok-build", "vibe", "prime-agent"):
+            raise ACPConnectionError(
+                f"Unknown search harness '{explicit}' (#ACP.00000011.BADAGENT)\n"
+                f"  Valid values: grok-build, vibe, prime-agent"
+            )
+        return explicit
+    selected = load_acp_agent_selection()
+    if selected in ("thinking", "grok", "grok-build"):
+        return "grok-build"
+    return selected
+
+
 def resolve_acp_agent(agent: str) -> tuple[str, list[str]]:
     """Resolve an agent key to its spawn command and default args.
 
@@ -274,7 +392,7 @@ def resolve_acp_agent(agent: str) -> tuple[str, list[str]]:
         ACPConnectionError: Agent binary missing, unknown key, or grok unauthenticated.
         Guru Meditations: #ACP.00000011.BADAGENT, #ACP.00000012.AGENTMISSING, #ACP.00000013.GROKAUTH
     """
-    if agent == "thinking":
+    if agent in _LOCAL_HARNESS_KEYS:
         write_thinking_grok_home()
         return _grok_bin(), [
             "agent",
@@ -283,6 +401,9 @@ def resolve_acp_agent(agent: str) -> tuple[str, list[str]]:
             "gaius-thinking",
             "stdio",
         ]
+
+    if agent in _FACADE_HARNESS_BIN_ENV:
+        return _resolve_facade_harness(agent)
 
     if agent == "grok":
         grok_cmd = _grok_bin()
@@ -324,7 +445,7 @@ class ACPConfig:
     Attributes:
         agent: ACP agent key ("thinking" or "grok"). Empty = load from config
             (acp.agent in ~/.config/gaius/acp.conf, or GAIUS_ACP_AGENT env).
-            Default is thinking (local Qwen3.8-27B). grok is subscription escalation.
+            Default is thinking (grok-build on the local-heavy facade). grok is subscription escalation.
         agent_command: Command to spawn the ACP agent. Empty = resolve from agent key
         agent_args: Arguments for the agent command
         agent_env: Extra environment for the spawned process (GROK_HOME for thinking)
@@ -345,9 +466,10 @@ class ACPConfig:
         The github_repo must be in the allowlist at ~/.config/gaius/acp.conf
         and must have private visibility.
     """
-    # Agent selection: "thinking" (grok-build + local Qwen3.8-27B) or
-    # "grok" (grok-build + Grok subscription). Resolved in __post_init__
-    # so explicit agent_command overrides still work.
+    # Agent selection: "thinking" (alias of grok-build on the local-heavy
+    # facade) or "grok" (subscription escalation). Resolved in __post_init__
+    # so explicit agent_command overrides still work. The facade profile
+    # stores the capability token, not a weight name.
     agent: str = ""
     agent_command: str = ""
     agent_args: list[str] | None = None
@@ -387,7 +509,7 @@ class GaiusACPClient:
     - Remediation planning and execution
     - GitHub issue creation and management
 
-    Default inference is local thinking (Qwen3.8-27B via Engine/Complete).
+    Default inference is the local-heavy facade (Engine/Complete).
     Pass ACPConfig(agent="grok") to escalate to a Grok subscription.
 
     The client handles permission requests for filesystem and terminal

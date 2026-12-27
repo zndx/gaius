@@ -1,10 +1,13 @@
 """Tests for ACP agent selection (acp.agent config key / GAIUS_ACP_AGENT).
 
-Roster is grok-build on local thinking (default) and grok-build with a
-Grok subscription (escalate). Mistral / vibe is not on the roster.
+Local harnesses are grok-build (alias ``thinking``), vibe, and prime-agent.
+They think through the facade capability token. ``grok`` is the subscription
+escalation and is not the KB search harness. vibe and prime-agent fail closed
+until their binary is aimed at that facade.
 """
 
 import shutil
+import stat
 from pathlib import Path
 
 import pytest
@@ -19,6 +22,7 @@ from gaius.acp import (
     write_thinking_grok_home,
 )
 from gaius.acp.attribution import get_model_attribution
+from gaius.acp.client import acp_agent_environ, search_harness_key
 
 
 def test_default_agent_is_thinking(monkeypatch):
@@ -41,11 +45,91 @@ def test_unknown_agent_fails_fast(monkeypatch):
         load_acp_agent_selection()
 
 
-def test_vibe_is_off_the_roster(monkeypatch):
+def _executable(path: Path, body: str) -> None:
+    path.write_text(body, encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IEXEC)
+
+
+def test_vibe_is_a_facade_harness(monkeypatch):
+    """vibe is on the roster. A binary that is not aimed at the facade fails closed."""
     monkeypatch.setenv("GAIUS_ACP_AGENT", "vibe")
+    monkeypatch.setattr("gaius.acp.client._parse_acp_conf", lambda: None)
+    assert load_acp_agent_selection() == "vibe"
+    assert "vibe" in ACP_AGENT_KEYS
+    assert "prime-agent" in ACP_AGENT_KEYS
+
+
+def test_vibe_that_does_not_start(tmp_path, monkeypatch):
+    monkeypatch.setattr("gaius.acp.client._parse_acp_conf", lambda: None)
+    script = tmp_path / "vibe"
+    _executable(script, "#!/bin/sh\necho broken >&2\nexit 1\n")
+    monkeypatch.setenv("GAIUS_ACP_VIBE_BIN", str(script))
+    monkeypatch.delenv("GAIUS_ACP_VIBE_ARGS", raising=False)
+    with pytest.raises(ACPConnectionError, match="does not start"):
+        resolve_acp_agent("vibe")
+
+
+def test_vibe_without_facade_args_fails_closed(tmp_path, monkeypatch):
+    monkeypatch.setattr("gaius.acp.client._parse_acp_conf", lambda: None)
+    script = tmp_path / "vibe"
+    _executable(script, "#!/bin/sh\nexit 0\n")
+    monkeypatch.setenv("GAIUS_ACP_VIBE_BIN", str(script))
+    monkeypatch.delenv("GAIUS_ACP_VIBE_ARGS", raising=False)
+    with pytest.raises(ACPConnectionError, match="not aimed at the local-heavy facade"):
+        resolve_acp_agent("vibe")
+
+
+def test_vibe_aimed_at_the_facade(tmp_path, monkeypatch):
+    monkeypatch.setattr("gaius.acp.client._parse_acp_conf", lambda: None)
+    monkeypatch.setenv("GAIUS_UI_BIND", "127.0.0.1:9890")
+    script = tmp_path / "vibe"
+    _executable(script, "#!/bin/sh\nexit 0\n")
+    monkeypatch.setenv("GAIUS_ACP_VIBE_BIN", str(script))
+    monkeypatch.setenv(
+        "GAIUS_ACP_VIBE_ARGS",
+        "acp --base-url http://127.0.0.1:9890/v1",
+    )
+    command, args = resolve_acp_agent("vibe")
+    assert command == str(script)
+    assert args == ["acp", "--base-url", "http://127.0.0.1:9890/v1"]
+
+
+def test_prime_agent_missing_fails_closed(monkeypatch):
+    monkeypatch.setattr("gaius.acp.client._parse_acp_conf", lambda: None)
+    monkeypatch.delenv("GAIUS_ACP_PRIME_AGENT_BIN", raising=False)
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    with pytest.raises(ACPConnectionError, match="ACP.00000012.AGENTMISSING") as raised:
+        resolve_acp_agent("prime-agent")
+    assert "substitute" in str(raised.value)
+
+
+def test_search_harness_rejects_subscription_grok(monkeypatch):
+    monkeypatch.setenv("GAIUS_ACP_SEARCH_HARNESS", "grok")
     with pytest.raises(ACPConnectionError, match="ACP.00000011.BADAGENT"):
-        load_acp_agent_selection()
-    assert "vibe" not in ACP_AGENT_KEYS
+        search_harness_key()
+
+
+def test_search_harness_follows_local_alias(monkeypatch):
+    monkeypatch.setattr("gaius.acp.client._parse_acp_conf", lambda: None)
+    monkeypatch.delenv("GAIUS_ACP_SEARCH_HARNESS", raising=False)
+    monkeypatch.setenv("GAIUS_ACP_AGENT", "grok")
+    assert search_harness_key() == "grok-build"
+    monkeypatch.setenv("GAIUS_ACP_SEARCH_HARNESS", "thinking")
+    assert search_harness_key() == "grok-build"
+    monkeypatch.setenv("GAIUS_ACP_SEARCH_HARNESS", "prime-agent")
+    assert search_harness_key() == "prime-agent"
+
+
+def test_profile_stores_the_capability_token(tmp_path, monkeypatch):
+    monkeypatch.delenv("GAIUS_LOCAL_HEAVY_CAPABILITY", raising=False)
+    text = (write_thinking_grok_home(tmp_path) / "config.toml").read_text()
+    assert 'model = "thinking"' in text
+    assert "Qwen" not in text
+    assert "Inkling" not in text
+    monkeypatch.setenv("GAIUS_LOCAL_HEAVY_CAPABILITY", "instruct")
+    text = (write_thinking_grok_home(tmp_path) / "config.toml").read_text()
+    assert 'model = "instruct"' in text
+    assert "Qwen" not in text
 
 
 @pytest.mark.skipif(shutil.which("grok") is None, reason="grok CLI not installed")
@@ -57,6 +141,10 @@ def test_thinking_resolution(tmp_path, monkeypatch):
     cfg = (tmp_path / "config.toml").read_text()
     assert "[model.gaius-thinking]" in cfg
     assert "base_url" in cfg
+    same_command, same_args = resolve_acp_agent("grok-build")
+    assert same_command == command
+    assert same_args == args
+    assert acp_agent_environ("grok-build")["GROK_HOME"] == str(tmp_path)
 
 
 @pytest.mark.skipif(shutil.which("grok") is None, reason="grok CLI not installed")
