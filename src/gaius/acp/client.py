@@ -8,8 +8,9 @@ Default harness is grok-build aimed at the engine facade. The model
 token is the local-heavy capability the engine advertises (today
 ``thinking``); the weight behind that token is not named here.
 ``acp.agent = thinking`` is an alias of that harness. ``grok`` is the
-subscription escalation and is not the search harness. ``vibe`` and
-``prime-agent`` spawn only when their binary is aimed at the facade.
+subscription escalation and is not the search harness. ``prime-agent``
+is the other local harness: ACP mode, provider profile aimed at the
+facade. ``vibe`` spawns only when its argv names that facade.
 
 The client wraps the agent-client-protocol Python SDK to manage:
 - Connection lifecycle (spawn, initialize, session management)
@@ -80,14 +81,15 @@ class ACPRateLimitError(ACPConnectionError):
 
 
 # `thinking` is the old alias of the local grok-build harness, not a weight.
-# `grok` is the subscription escalation. vibe and prime-agent are facade
-# harnesses and fail closed until they are aimed at Engine/Complete.
+# `grok` is the subscription escalation. `prime-agent` is the other local
+# harness: Gaius writes its provider profile at the facade. `vibe` stays
+# fail-closed until its own argv names that facade.
 DEFAULT_ACP_AGENT = "thinking"
 ACP_AGENT_KEYS = ("thinking", "grok", "grok-build", "vibe", "prime-agent")
 _LOCAL_HARNESS_KEYS = ("thinking", "grok-build")
+_PRIME_PROVIDER = "gaius"
 _FACADE_HARNESS_BIN_ENV = {
     "vibe": "GAIUS_ACP_VIBE_BIN",
-    "prime-agent": "GAIUS_ACP_PRIME_AGENT_BIN",
 }
 _FACADE_HARNESS_ARGS_ENV = {
     "vibe": "GAIUS_ACP_VIBE_ARGS",
@@ -97,6 +99,28 @@ _FACADE_HARNESS_HOCON = {
     "vibe": "acp.vibe_bin",
     "prime-agent": "acp.prime_agent_bin",
 }
+# Child env of a local-only harness. Names, not values. PRIME_AGENT_* stays.
+_HOSTED_PROVIDER_ENV_PREFIXES = (
+    "OPENAI_",
+    "ANTHROPIC_",
+    "XAI_",
+    "GEMINI_",
+    "MISTRAL_",
+    "GROQ_",
+    "CEREBRAS_",
+    "OPENROUTER_",
+    "DEEPSEEK_",
+    "TOGETHER_",
+    "FIREWORKS_",
+    "AZURE_OPENAI_",
+    "PRIME_API_",
+    "PRIME_TEAM_",
+)
+_HOSTED_PROVIDER_ENV_KEYS = frozenset({
+    "HF_TOKEN",
+    "HUGGING_FACE_HUB_TOKEN",
+    "GOOGLE_API_KEY",
+})
 
 
 def _repo_root() -> Path:
@@ -180,11 +204,109 @@ remote_fetch = false
     return dest
 
 
+def write_prime_agent_home(dest: Path | None = None) -> Path:
+    """Write a Prime Agent profile aimed only at the local-heavy facade.
+
+    Isolated from ~/.prime/agent so a hosted login cannot become the
+    search mind. The model id is the capability token, not a weight.
+    """
+    if dest is None:
+        override = os.environ.get("GAIUS_ACP_PRIME_AGENT_HOME", "").strip()
+        dest = (
+            Path(override)
+            if override
+            else _repo_root() / "build/dev/.gaius-acp-prime-agent"
+        )
+    dest.mkdir(parents=True, exist_ok=True)
+    (dest / "sessions").mkdir(exist_ok=True)
+    capability = local_heavy_capability()
+    models = {
+        "providers": {
+            _PRIME_PROVIDER: {
+                "baseUrl": thinking_facade_url(),
+                "apiKey": "gaius",
+                "api": "openai-completions",
+                "authHeader": True,
+                "models": [
+                    {
+                        "id": capability,
+                        "name": "Gaius local heavy (Engine/Complete)",
+                        "reasoning": True,
+                        "input": ["text"],
+                        "contextWindow": THINKING_CONTEXT_WINDOW,
+                        "maxTokens": AGENT_TURN_MAX_TOKENS,
+                        "compat": {
+                            "supportsDeveloperRole": False,
+                            "supportsReasoningEffort": False,
+                            "maxTokensField": "max_tokens",
+                        },
+                    }
+                ],
+            }
+        }
+    }
+    settings = {
+        "defaultProvider": _PRIME_PROVIDER,
+        "defaultModel": capability,
+    }
+    (dest / "models.json").write_text(
+        json.dumps(models, indent=2) + "\n", encoding="utf-8"
+    )
+    (dest / "settings.json").write_text(
+        json.dumps(settings, indent=2) + "\n", encoding="utf-8"
+    )
+    return dest
+
+
+def _prime_kernel_python() -> str:
+    """Python that already has prime-agent-runtime, when one is installed.
+
+    Prime Agent's own bootstrap asks uv for CPython 3.11. This host refuses
+    Python downloads, so the kernel venv is built from the interpreter
+    already on the machine and selected here.
+    """
+    override = os.environ.get("GAIUS_ACP_PRIME_AGENT_PYTHON", "").strip()
+    if override:
+        return override
+    candidate = Path.home() / ".prime/agent/kernel-venv/bin/python"
+    if candidate.is_file() and os.access(candidate, os.X_OK):
+        return str(candidate)
+    return ""
+
+
 def acp_agent_environ(agent: str) -> dict[str, str]:
-    """Extra env for the spawned ACP process (GROK_HOME for thinking)."""
+    """Extra env for the spawned ACP process.
+
+    grok-build gets an isolated GROK_HOME. prime-agent gets an isolated
+    config dir, its own daemon socket, and telemetry off. The socket is
+    not the installer's default, so a hosted Prime Agent daemon cannot
+    serve this session.
+    """
     if agent in _LOCAL_HARNESS_KEYS:
         return {"GROK_HOME": str(write_thinking_grok_home())}
+    if agent == "prime-agent":
+        home = write_prime_agent_home()
+        env = {
+            "PRIME_AGENT_CODING_AGENT_DIR": str(home),
+            "PRIME_AGENT_SESSION_DIR": str(home / "sessions"),
+            "PRIME_AGENT_DAEMON_SOCKET": str(home / "daemon.sock"),
+            "DO_NOT_TRACK": "1",
+            "PI_SKIP_VERSION_CHECK": "1",
+        }
+        kernel = _prime_kernel_python()
+        if kernel:
+            env["PRIME_AGENT_KERNEL_PYTHON"] = kernel
+        return env
     return {}
+
+
+def _strip_hosted_provider_env(env: dict[str, str]) -> None:
+    """Drop hosted-provider credentials from a child environment."""
+    for key in list(env):
+        if key in _HOSTED_PROVIDER_ENV_KEYS or key.startswith(
+            _HOSTED_PROVIDER_ENV_PREFIXES
+        ):
+            env.pop(key, None)
 
 
 def _parse_acp_conf() -> Any | None:
@@ -287,32 +409,19 @@ def _grok_bin() -> str:
     )
 
 
-def _resolve_facade_harness(agent: str) -> tuple[str, list[str]]:
-    """Spawn vibe or prime-agent only when it is aimed at the local facade.
+def _default_prime_agent_bins() -> list[Path]:
+    """Paths the engine checks when PATH omits ~/.local/bin."""
+    return [Path.home() / ".local/bin/prime-agent"]
 
-    A missing binary, a binary that does not start, or arguments that do
-    not mention the facade URL fail closed. There is no fall-through to
-    grok-build or to a hosted model.
-    """
-    import shlex
-    import shutil
+
+def _executable_file(path: str) -> bool:
+    return bool(path) and os.path.isfile(path) and os.access(path, os.X_OK)
+
+
+def _probe_harness(agent: str, path: str) -> None:
+    """Fail closed when the binary does not start. No hosted substitute."""
     import subprocess
 
-    hocon = _parse_acp_conf()
-    explicit = ""
-    if hocon is not None:
-        explicit = str(hocon.get(_FACADE_HARNESS_HOCON[agent], "") or "").strip()
-    if not explicit:
-        explicit = os.environ.get(_FACADE_HARNESS_BIN_ENV[agent], "").strip()
-    path = explicit or (shutil.which(agent) or "")
-    if not path or not (os.path.isfile(path) and os.access(path, os.X_OK)):
-        raise ACPConnectionError(
-            f"{agent} is not installed (#ACP.00000012.AGENTMISSING)\n"
-            f"  It is a search harness only when its binary speaks ACP stdio\n"
-            f"  to the local-heavy facade. Gaius will not substitute another harness\n"
-            f"  or a hosted model.\n"
-            f"  Set {_FACADE_HARNESS_BIN_ENV[agent]} when the binary is outside PATH."
-        )
     try:
         probe = subprocess.run(
             [path, "--version"],
@@ -331,6 +440,117 @@ def _resolve_facade_harness(agent: str) -> tuple[str, list[str]]:
             f"  {err}\n"
             f"  Refusing a hosted-model fallback."
         )
+
+
+def _configured_harness_bin(agent: str, env_key: str) -> str:
+    """HOCON bin, then the env var, then PATH. Empty when none resolve."""
+    import shutil
+
+    hocon = _parse_acp_conf()
+    explicit = ""
+    if hocon is not None:
+        explicit = str(hocon.get(_FACADE_HARNESS_HOCON[agent], "") or "").strip()
+    if not explicit:
+        explicit = os.environ.get(env_key, "").strip()
+    if explicit:
+        return explicit
+    return shutil.which(agent) or ""
+
+
+def _prime_agent_bin() -> str:
+    """Resolve prime-agent. The engine PATH omits ~/.local/bin.
+
+    An explicit path that is not executable fails. Gaius does not hunt
+    for a different binary after that.
+    """
+    hocon = _parse_acp_conf()
+    explicit = ""
+    if hocon is not None:
+        explicit = str(hocon.get("acp.prime_agent_bin", "") or "").strip()
+    if not explicit:
+        explicit = os.environ.get("GAIUS_ACP_PRIME_AGENT_BIN", "").strip()
+    if explicit:
+        if _executable_file(explicit):
+            return explicit
+        raise ACPConnectionError(
+            f"prime-agent configured but not an executable file: '{explicit}' "
+            "(#ACP.00000012.AGENTMISSING)\n"
+            "  Fix GAIUS_ACP_PRIME_AGENT_BIN or acp.prime_agent_bin."
+        )
+    import shutil
+
+    found = shutil.which("prime-agent") or ""
+    if not _executable_file(found):
+        for candidate in _default_prime_agent_bins():
+            if _executable_file(str(candidate)):
+                found = str(candidate)
+                break
+    if not _executable_file(found):
+        raise ACPConnectionError(
+            "prime-agent is not installed (#ACP.00000012.AGENTMISSING)\n"
+            "  Install: curl -fsSL https://app.primeintellect.ai/prime-agent/install.sh | sh\n"
+            "  Gaius spawns it in ACP mode against the local-heavy facade.\n"
+            "  It will not substitute grok-build or a hosted model.\n"
+            "  Set GAIUS_ACP_PRIME_AGENT_BIN when the binary is outside PATH\n"
+            "  and ~/.local/bin."
+        )
+    return found
+
+
+def _resolve_prime_agent() -> tuple[str, list[str]]:
+    """Spawn prime-agent in ACP mode against the local provider profile.
+
+    The profile's base URL is the facade. An explicit args override must
+    name that URL. There is no fall-through to grok-build or a hosted model.
+    """
+    import shlex
+
+    path = _prime_agent_bin()
+    _probe_harness("prime-agent", path)
+    write_prime_agent_home()
+    args_raw = os.environ.get("GAIUS_ACP_PRIME_AGENT_ARGS", "").strip()
+    facade = thinking_facade_url()
+    if args_raw:
+        if facade not in args_raw:
+            raise ACPConnectionError(
+                "prime-agent is not aimed at the local-heavy facade "
+                "(#ACP.00000012.AGENTMISSING)\n"
+                f"  Facade: {facade}\n"
+                "  Unset GAIUS_ACP_PRIME_AGENT_ARGS to use the local profile,\n"
+                "  or include that base URL in the override.\n"
+                "  Refusing a hosted model."
+            )
+        return path, shlex.split(args_raw)
+    return path, [
+        "--mode",
+        "acp",
+        "--provider",
+        _PRIME_PROVIDER,
+        "--model",
+        local_heavy_capability(),
+    ]
+
+
+def _resolve_facade_harness(agent: str) -> tuple[str, list[str]]:
+    """Spawn vibe only when its argv names the local facade.
+
+    A missing binary, a binary that does not start, or arguments that do
+    not mention the facade URL fail closed. There is no fall-through to
+    grok-build or to a hosted model.
+    """
+    import shlex
+
+    env_key = _FACADE_HARNESS_BIN_ENV[agent]
+    path = _configured_harness_bin(agent, env_key)
+    if not _executable_file(path):
+        raise ACPConnectionError(
+            f"{agent} is not installed (#ACP.00000012.AGENTMISSING)\n"
+            f"  It is a search harness only when its binary speaks ACP stdio\n"
+            f"  to the local-heavy facade. Gaius will not substitute another harness\n"
+            f"  or a hosted model.\n"
+            f"  Set {env_key} when the binary is outside PATH."
+        )
+    _probe_harness(agent, path)
     args_raw = os.environ.get(_FACADE_HARNESS_ARGS_ENV[agent], "").strip()
     facade = thinking_facade_url()
     if facade not in args_raw:
@@ -401,6 +621,9 @@ def resolve_acp_agent(agent: str) -> tuple[str, list[str]]:
             "gaius-thinking",
             "stdio",
         ]
+
+    if agent == "prime-agent":
+        return _resolve_prime_agent()
 
     if agent in _FACADE_HARNESS_BIN_ENV:
         return _resolve_facade_harness(agent)
@@ -741,7 +964,8 @@ class GaiusACPClient:
 
             # Build environment with MCP config if provided
             env = dict(os.environ)
-            if (self.config.agent or "").strip() == "grok":
+            agent_key = (self.config.agent or "").strip()
+            if agent_key == "grok":
                 # Subscription-only execution: the grok CLI prefers an
                 # env API key over the stored login token, so an
                 # inherited XAI_API_KEY would silently switch the judge
@@ -749,6 +973,10 @@ class GaiusACPClient:
                 # subscription token is the only credential available.
                 for key in [k for k in env if k.startswith("XAI_")]:
                     env.pop(key)
+            if agent_key == "prime-agent":
+                # This harness is local-only. A hosted key in the engine
+                # environment must not authenticate another provider.
+                _strip_hosted_provider_env(env)
             env.update(self.config.agent_env)
 
             if self.config.mcp_config:

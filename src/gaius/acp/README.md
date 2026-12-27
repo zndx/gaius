@@ -140,8 +140,9 @@ disable it—this prevents generated code from bypassing security checks.
 
 ```hocon
 acp {
-  # thinking = grok-build on local Qwen3.8-27B (default)
-  # grok     = grok-build + Grok subscription (escalate)
+  # thinking    = grok-build on the local-heavy facade (default)
+  # grok        = grok-build + Grok subscription (escalate)
+  # prime-agent = local ACP harness on the same facade
   agent = "thinking"
 
   github {
@@ -164,6 +165,28 @@ acp {
 
 The ACP client automatically removes sensitive API keys from the spawned
 process environment to prevent credential leakage to the adapter process.
+
+### Prime Agent
+
+`prime-agent` is a local alternative to grok-build. The default agent stays
+`thinking`. Select it with `GAIUS_ACP_AGENT=prime-agent`, or for KB search
+only with `GAIUS_ACP_SEARCH_HARNESS=prime-agent`.
+
+Gaius writes an isolated profile (`GAIUS_ACP_PRIME_AGENT_HOME`, otherwise
+`build/dev/.gaius-acp-prime-agent`). Provider `gaius` points at the
+Engine/Complete facade. The model id is the capability token
+(`GAIUS_LOCAL_HEAVY_CAPABILITY`, default `thinking`). The spawn is
+`prime-agent --mode acp --provider gaius --model <capability>`.
+
+Hosted provider keys are removed from that child. `PRIME_AGENT_*` is kept.
+An explicit `GAIUS_ACP_PRIME_AGENT_ARGS` must still contain the facade URL.
+A missing binary fails closed and does not fall through to grok-build.
+
+The installer bootstrap asks uv for CPython 3.11. When this host refuses
+Python downloads, point `PRIME_AGENT_KERNEL_PYTHON` at an interpreter that
+already has `prime-agent-runtime`. Gaius sets that variable from
+`GAIUS_ACP_PRIME_AGENT_PYTHON` or `~/.prime/agent/kernel-venv/bin/python`
+when the file is executable. Do not set `PI_OFFLINE`.
 
 ## Usage Patterns
 
@@ -289,7 +312,8 @@ title = validate_issue_title("[HEALTH-FIX] GPU_001: Implement OOM fix")
 ## Dependencies
 
 - `agent-client-protocol` - ACP Python SDK
-- `grok` CLI (grok-build) - default local thinking; subscription to escalate
+- `grok` CLI (grok-build) - default local harness; subscription to escalate
+- `prime-agent` - optional local harness on the same facade
 - `gh` - GitHub CLI for API operations
 - `pyhocon` (optional) - HOCON config parsing
 
@@ -303,6 +327,9 @@ title = validate_issue_title("[HEALTH-FIX] GPU_001: Implement OOM fix")
 | `#ACP.00000004.PROMPTTIMEOUT` | Prompt response timeout |
 | `#ACP.00000005.PROMPTFAIL` | Prompt execution failed |
 | `#ACP.00000010.GHSECFAIL` | GitHub security check failed |
+| `#ACP.00000011.BADAGENT` | Unknown agent, or subscription grok selected as the search harness |
+| `#ACP.00000012.AGENTMISSING` | Harness binary missing, not aimed at the facade, or does not start |
+| `#ACP.00000013.GROKAUTH` | Subscription grok has no login token |
 | `#ACP.SEC.00000002.NOTALLOWED` | Repo not in allowlist |
 | `#ACP.SEC.00000003.NOTPRIVATE` | Repo not private |
 | `#ACP.SEC.00000004.NOTCONFIGURED` | No repos configured |
@@ -343,12 +370,12 @@ asyncio.run(test())
 module: gaius.acp
 layer: L3-engine
 key_types: [GaiusACPClient, ACPConfig, StreamCallback, WorkflowMode, GitHubSecurityGuard, VisibilityCache]
-key_funcs: [prompt, build_system_prompt, build_incident_prompt, sanitize_issue_content, validate_issue_title, verify_repo, from_config]
+key_funcs: [prompt, resolve_acp_agent, search_harness_key, build_system_prompt, build_incident_prompt, sanitize_issue_content, validate_issue_title, verify_repo, from_config]
 submodules: [client, prompts, security]
 depends: [agent-client-protocol, gh-cli, pyhocon]
 dependents: [health.observe]
-config_keys: [acp.github.allowed_repos, acp.github.require_private, acp.github.verify_on_each_operation, acp.github.cache_visibility_seconds]
-env_vars: [ANTHROPIC_API_KEY]
+config_keys: [acp.agent, acp.prime_agent_bin, acp.vibe_bin, acp.github.allowed_repos, acp.github.require_private, acp.github.verify_on_each_operation, acp.github.cache_visibility_seconds]
+env_vars: [GAIUS_ACP_AGENT, GAIUS_ACP_SEARCH_HARNESS, GAIUS_ACP_PRIME_AGENT_HOME, GAIUS_ACP_PRIME_AGENT_BIN, GAIUS_ACP_PRIME_AGENT_ARGS, GAIUS_ACP_PRIME_AGENT_PYTHON, GAIUS_LOCAL_HEAVY_CAPABILITY, ANTHROPIC_API_KEY]
 grpc_services: []
 cross_module_calls:
   - from: health.observe.HealthObserver._tier2_remediate_acp
@@ -360,6 +387,6 @@ cross_module_calls:
   - from: health.healing_events.HealingEventRecorder.record_acp_escalation_*
     to: storage.database.get_pool
     purpose: Persist verbose ACP session history for narrative reports
-guru_codes: [ACP.00000001.CONNFAIL, ACP.00000002.TIMEOUT, ACP.00000003.NOTCONN, ACP.00000004.PROMPTTIMEOUT, ACP.00000005.PROMPTFAIL, ACP.00000010.GHSECFAIL, ACP.SEC.00000002.NOTALLOWED, ACP.SEC.00000003.NOTPRIVATE, ACP.SEC.00000004.NOTCONFIGURED]
+guru_codes: [ACP.00000001.CONNFAIL, ACP.00000002.TIMEOUT, ACP.00000003.NOTCONN, ACP.00000004.PROMPTTIMEOUT, ACP.00000005.PROMPTFAIL, ACP.00000010.GHSECFAIL, ACP.00000011.BADAGENT, ACP.00000012.AGENTMISSING, ACP.00000013.GROKAUTH, ACP.SEC.00000002.NOTALLOWED, ACP.SEC.00000003.NOTPRIVATE, ACP.SEC.00000004.NOTCONFIGURED]
 fail_fast: true
 -->

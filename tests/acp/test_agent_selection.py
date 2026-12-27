@@ -2,8 +2,9 @@
 
 Local harnesses are grok-build (alias ``thinking``), vibe, and prime-agent.
 They think through the facade capability token. ``grok`` is the subscription
-escalation and is not the KB search harness. vibe and prime-agent fail closed
-until their binary is aimed at that facade.
+escalation and is not the KB search harness. vibe fails closed until its
+argv names that facade. prime-agent writes an isolated profile aimed at the
+facade and spawns in ACP mode; a missing binary still fails closed.
 """
 
 import shutil
@@ -98,9 +99,61 @@ def test_prime_agent_missing_fails_closed(monkeypatch):
     monkeypatch.setattr("gaius.acp.client._parse_acp_conf", lambda: None)
     monkeypatch.delenv("GAIUS_ACP_PRIME_AGENT_BIN", raising=False)
     monkeypatch.setattr(shutil, "which", lambda _name: None)
+    monkeypatch.setattr("gaius.acp.client._default_prime_agent_bins", lambda: [])
     with pytest.raises(ACPConnectionError, match="ACP.00000012.AGENTMISSING") as raised:
         resolve_acp_agent("prime-agent")
     assert "substitute" in str(raised.value)
+
+
+def test_prime_agent_uses_the_local_facade(tmp_path, monkeypatch):
+    monkeypatch.setattr("gaius.acp.client._parse_acp_conf", lambda: None)
+    monkeypatch.setenv("GAIUS_UI_BIND", "127.0.0.1:9890")
+    monkeypatch.setenv("GAIUS_ACP_PRIME_AGENT_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("GAIUS_ACP_PRIME_AGENT_ARGS", raising=False)
+    monkeypatch.delenv("GAIUS_LOCAL_HEAVY_CAPABILITY", raising=False)
+    script = tmp_path / "prime-agent"
+    _executable(script, "#!/bin/sh\necho prime-agent 0\nexit 0\n")
+    monkeypatch.setenv("GAIUS_ACP_PRIME_AGENT_BIN", str(script))
+    monkeypatch.setattr("gaius.acp.client._prime_kernel_python", lambda: "")
+    command, args = resolve_acp_agent("prime-agent")
+    assert command == str(script)
+    assert args == ["--mode", "acp", "--provider", "gaius", "--model", "thinking"]
+    models = (tmp_path / "home" / "models.json").read_text()
+    settings = (tmp_path / "home" / "settings.json").read_text()
+    assert "http://127.0.0.1:9890/v1" in models
+    assert '"id": "thinking"' in models
+    assert "Qwen" not in models
+    assert "Inkling" not in models
+    assert '"defaultProvider": "gaius"' in settings
+    env = acp_agent_environ("prime-agent")
+    assert env["PRIME_AGENT_CODING_AGENT_DIR"] == str(tmp_path / "home")
+    assert env["DO_NOT_TRACK"] == "1"
+    assert env["PRIME_AGENT_DAEMON_SOCKET"] == str(tmp_path / "home" / "daemon.sock")
+    assert "PRIME_AGENT_KERNEL_PYTHON" not in env
+    monkeypatch.setattr(
+        "gaius.acp.client._prime_kernel_python",
+        lambda: "/opt/kernel/bin/python",
+    )
+    env = acp_agent_environ("prime-agent")
+    assert env["PRIME_AGENT_KERNEL_PYTHON"] == "/opt/kernel/bin/python"
+    child = {"OPENAI_API_KEY": "sk-test", "PRIME_API_KEY": "p", "PRIME_AGENT_KEEP": "1"}
+    from gaius.acp.client import _strip_hosted_provider_env
+
+    _strip_hosted_provider_env(child)
+    assert "OPENAI_API_KEY" not in child
+    assert "PRIME_API_KEY" not in child
+    assert child["PRIME_AGENT_KEEP"] == "1"
+
+
+def test_prime_agent_override_must_name_the_facade(tmp_path, monkeypatch):
+    monkeypatch.setattr("gaius.acp.client._parse_acp_conf", lambda: None)
+    script = tmp_path / "prime-agent"
+    _executable(script, "#!/bin/sh\nexit 0\n")
+    monkeypatch.setenv("GAIUS_ACP_PRIME_AGENT_BIN", str(script))
+    monkeypatch.setenv("GAIUS_ACP_PRIME_AGENT_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("GAIUS_ACP_PRIME_AGENT_ARGS", "--mode acp --provider openai")
+    with pytest.raises(ACPConnectionError, match="not aimed at the local-heavy facade"):
+        resolve_acp_agent("prime-agent")
 
 
 def test_search_harness_rejects_subscription_grok(monkeypatch):
