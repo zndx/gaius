@@ -17338,7 +17338,7 @@ CREATE VIEW public.v_x_sync_status AS
           WHERE (((r.user_id)::text = (t.user_id)::text) AND ((r.status)::text = 'queued'::text))) AS queued_requests,
     ( SELECT max(r.completed_at) AS max
            FROM public.x_sync_runs r
-          WHERE (((r.user_id)::text = (t.user_id)::text) AND ((r.status)::text = 'completed'::text))) AS last_sync_at,
+          WHERE (((r.user_id)::text = (t.user_id)::text) AND ((r.status)::text = ANY (ARRAY['completed'::text, 'partial'::text])))) AS last_sync_at,
     ( SELECT r.status
            FROM public.x_sync_runs r
           WHERE ((r.user_id)::text = (t.user_id)::text)

@@ -10,7 +10,7 @@ Manages X (Twitter) bookmark synchronization via OAuth 2.0 API:
 Guru Meditation Codes:
 - #XB.00000001.NOTOKEN: No OAuth tokens found for user
 - #XB.00000002.TOKENEXP: Token expired, no refresh token
-- #XB.00000003.NOCLIENT: X_CLIENT_ID not configured
+- #XB.00000003.NOCLIENT: X_API_CLIENT_ID not configured
 - #XB.00000004.RATELIMIT: X API rate limit exceeded
 - #XB.00000005.APIERROR: X API returned error
 - #XB.00000011.NOFOLDER: Folders endpoint not available (403) - feature disabled

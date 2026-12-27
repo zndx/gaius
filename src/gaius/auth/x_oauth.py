@@ -12,7 +12,7 @@ Scopes required:
 Guru Meditation Codes:
 - #XB.00000001.NOTOKEN: No OAuth tokens found for user
 - #XB.00000002.TOKENEXP: Token expired, no refresh token
-- #XB.00000003.NOCLIENT: X_CLIENT_ID not configured
+- #XB.00000003.NOCLIENT: X_API_CLIENT_ID not configured
 """
 
 import base64
@@ -53,30 +53,35 @@ class XOAuthConfig:
     client_secret: str | None  # Optional for public clients
     redirect_uri: str
     scopes: list[str]
-    app: str = "legacy"  # "legacy" (X_CLIENT_ID) or "xapi" (X_API_CLIENT_ID)
+    app: str = "xapi"
 
     @classmethod
     def from_env(cls) -> "XOAuthConfig":
-        """Load configuration from HOCON config.
+        """Load the X API app's OAuth 2.0 client from HOCON.
 
         Config paths (resolved from env vars at config-load time):
-        - x_bookmarks.oauth_app: "legacy" or "xapi" (optional)
-        - x_bookmarks.client_id: legacy OAuth 2.0 Client ID
-        - x_bookmarks.client_secret: legacy OAuth 2.0 Client Secret
-        - x_bookmarks.xapi_client_id: X API app OAuth 2.0 Client ID
-        - x_bookmarks.xapi_client_secret: X API app OAuth 2.0 Client Secret
+        - x_bookmarks.client_id: X_API_CLIENT_ID
+        - x_bookmarks.client_secret: X_API_CLIENT_SECRET
         - x_bookmarks.callback_url: Callback URL
 
-        An unset oauth_app uses xapi when its client id is set, otherwise
-        legacy. The API key, consumer key, and app-only bearer are not
-        client ids.
+        The retired Twitter-API client (X_CLIENT_ID), the API key, the
+        consumer key, and the app-only bearer are not this client.
         """
         from gaius.core.config import get_config
 
         cfg = get_config()
         raw = cfg._raw
         xb = raw.get("gaius.x_bookmarks", {}) if raw else {}
-        app, client_id, client_secret = _select_oauth_client(xb or {})
+        client_id = str((xb or {}).get("client_id", "") or "").strip()
+        client_secret = str((xb or {}).get("client_secret", "") or "").strip()
+        if not client_id:
+            raise XOAuthError(
+                "X API OAuth client id is not configured.\n"
+                "  Set X_API_CLIENT_ID.\n"
+                "  The API key, consumer key, bearer token, and the retired\n"
+                "  Twitter-API client are not OAuth 2.0 client ids.",
+                guru_code="#XB.00000003.NOCLIENT",
+            )
 
         return cls(
             client_id=client_id,
@@ -87,55 +92,8 @@ class XOAuthConfig:
                 else "https://gaius.zndx.org/x-callback"
             ),
             scopes=["bookmark.read", "users.read", "tweet.read", "offline.access"],
-            app=app,
+            app="xapi",
         )
-
-
-def _select_oauth_client(xb: Any) -> tuple[str, str, str]:
-    """Pick the OAuth 2.0 client pair for the bookmarks grant.
-
-    Returns:
-        (app name, client id, client secret). The secret may be empty
-        for a public client.
-
-    Raises:
-        XOAuthError: The selected app has no OAuth 2.0 client id, or the
-            app name is not legacy or xapi.
-    """
-    requested = str(xb.get("oauth_app", "") or "").strip().lower()
-    legacy_id = str(xb.get("client_id", "") or "").strip()
-    legacy_secret = str(xb.get("client_secret", "") or "").strip()
-    xapi_id = str(xb.get("xapi_client_id", "") or "").strip()
-    xapi_secret = str(xb.get("xapi_client_secret", "") or "").strip()
-
-    if requested == "xapi":
-        app = "xapi"
-    elif requested == "legacy":
-        app = "legacy"
-    elif requested == "":
-        app = "xapi" if xapi_id else "legacy"
-    else:
-        raise XOAuthError(
-            "X_BOOKMARKS_APP must be legacy or xapi.\n"
-            f"  Got: {requested}",
-            guru_code="#XB.00000003.NOCLIENT",
-        )
-
-    if app == "xapi":
-        client_id, client_secret, missing = xapi_id, xapi_secret, "X_API_CLIENT_ID"
-    else:
-        client_id, client_secret, missing = legacy_id, legacy_secret, "X_CLIENT_ID"
-
-    if not client_id:
-        raise XOAuthError(
-            f"OAuth app {app} has no client id.\n"
-            f"  Set {missing}.\n"
-            "  The API key, consumer key, and bearer token are not OAuth 2.0 client ids.\n"
-            "  Get the Client ID from the app's Keys and tokens page.",
-            guru_code="#XB.00000003.NOCLIENT",
-        )
-
-    return app, client_id, client_secret
 
 
 def _token_request(

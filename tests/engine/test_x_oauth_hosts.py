@@ -88,7 +88,7 @@ def test_confidential_exchange_uses_basic_and_omits_client_id(monkeypatch: pytes
         client_secret="secret",
         redirect_uri="https://gaius.zndx.org/x-callback",
         scopes=["bookmark.read"],
-        app="legacy",
+        app="xapi",
     )
     asyncio.run(exchange_code_for_token("code-1", "verifier-1", config))
     sent = _FakeClient.captured
@@ -131,15 +131,12 @@ def test_public_exchange_sends_client_id_and_no_basic(monkeypatch: pytest.Monkey
     assert "Authorization" not in sent["headers"]
 
 
-def test_from_env_xapi_reads_xapi_client_id(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_from_env_reads_the_x_api_client(monkeypatch: pytest.MonkeyPatch) -> None:
     class _Cfg:
         _raw = {
             "gaius.x_bookmarks": {
-                "oauth_app": "xapi",
-                "client_id": "legacy-id",
-                "client_secret": "legacy-secret",
-                "xapi_client_id": "xapi-id",
-                "xapi_client_secret": "xapi-secret",
+                "client_id": "xapi-id",
+                "client_secret": "xapi-secret",
                 "callback_url": "https://gaius.zndx.org/x-callback",
             }
         }
@@ -151,36 +148,9 @@ def test_from_env_xapi_reads_xapi_client_id(monkeypatch: pytest.MonkeyPatch) -> 
     assert config.client_secret == "xapi-secret"
 
 
-def test_from_env_defaults_to_legacy_when_xapi_id_is_absent(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_from_env_missing_client_id_raises_noclient(monkeypatch: pytest.MonkeyPatch) -> None:
     class _Cfg:
-        _raw = {
-            "gaius.x_bookmarks": {
-                "oauth_app": "",
-                "client_id": "legacy-id",
-                "client_secret": "legacy-secret",
-                "xapi_client_id": "",
-                "xapi_client_secret": "",
-                "callback_url": "https://gaius.zndx.org/x-callback",
-            }
-        }
-
-    monkeypatch.setattr("gaius.core.config.get_config", lambda: _Cfg())
-    config = XOAuthConfig.from_env()
-    assert config.app == "legacy"
-    assert config.client_id == "legacy-id"
-
-
-def test_from_env_missing_xapi_client_id_raises_noclient(monkeypatch: pytest.MonkeyPatch) -> None:
-    class _Cfg:
-        _raw = {
-            "gaius.x_bookmarks": {
-                "oauth_app": "xapi",
-                "client_id": "legacy-id",
-                "client_secret": "legacy-secret",
-                "xapi_client_id": "",
-                "xapi_client_secret": "",
-            }
-        }
+        _raw = {"gaius.x_bookmarks": {"client_id": "", "client_secret": "unused"}}
 
     monkeypatch.setattr("gaius.core.config.get_config", lambda: _Cfg())
     with pytest.raises(XOAuthError, match="X_API_CLIENT_ID") as raised:

@@ -121,11 +121,8 @@ tokens = await ensure_valid_token(pool, user_id)
 
 | Variable | Required | Description |
 |----------|----------|-------------|
-| `X_BOOKMARKS_APP` | No | `legacy` or `xapi`. Unset uses `xapi` when `X_API_CLIENT_ID` is set, otherwise `legacy`. |
-| `X_CLIENT_ID` | For `legacy` | OAuth 2.0 Client ID of the Twitter-API app |
-| `X_CLIENT_SECRET` | For a confidential `legacy` client | OAuth 2.0 Client Secret |
-| `X_API_CLIENT_ID` | For `xapi` | OAuth 2.0 Client ID of the X API app. Not the API key or bearer token. |
-| `X_API_CLIENT_SECRET` | For a confidential `xapi` client | OAuth 2.0 Client Secret of the X API app |
+| `X_API_CLIENT_ID` | Yes | OAuth 2.0 Client ID of the X API app. Not the API key, bearer, or retired Twitter-API client. |
+| `X_API_CLIENT_SECRET` | For a confidential client | OAuth 2.0 Client Secret of the X API app |
 | `X_CALLBACK_URL` | No | Callback URL (default in config, overridden to `https://gaius.zndx.org/x-callback`) |
 
 ### Database Schema
@@ -168,7 +165,7 @@ class XOAuthConfig:
     client_secret: str | None
     redirect_uri: str
     scopes: list[str]
-    app: str = "legacy"
+    app: str = "xapi"
 
     @classmethod
     def from_env(cls) -> "XOAuthConfig": ...
@@ -209,7 +206,7 @@ class XOAuthClient:
 |------|-------------|------------|
 | `#XB.00000001.NOTOKEN` | No OAuth tokens found | Run `/x-bookmarks auth` |
 | `#XB.00000002.TOKENEXP` | Token expired, no refresh token | Re-run `/x-bookmarks auth` |
-| `#XB.00000003.NOCLIENT` | X_CLIENT_ID not configured | Set environment variable |
+| `#XB.00000003.NOCLIENT` | X_API_CLIENT_ID not configured | Set environment variable |
 | `#XB.00000005.APIERROR` | X API error | Check X Developer Portal status |
 
 ## Security Considerations
@@ -250,7 +247,7 @@ submodules: [x_oauth]
 depends: [asyncpg, httpx]
 dependents: [engine.services.x_bookmarks_service]
 config_keys: []
-env_vars: [X_BOOKMARKS_APP, X_CLIENT_ID, X_CLIENT_SECRET, X_API_CLIENT_ID, X_API_CLIENT_SECRET, X_CALLBACK_URL]
+env_vars: [X_API_CLIENT_ID, X_API_CLIENT_SECRET, X_CALLBACK_URL]
 grpc_services: []
 call_paths:
   auth_flow: cli.x_bookmarks_auth→XBookmarksService.get_auth_url→XOAuthClient.get_auth_url→generate_pkce_pair

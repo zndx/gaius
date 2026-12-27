@@ -535,7 +535,7 @@ submodules: []
 depends: [backends, pynvml, clt_worker, priority_queue, auth.x_oauth, httpx]
 dependents: [grpc.servicers, mcp_server, agents.evolution, agents.theta, health.observe]
 config_keys: [engine.max_concurrent_jobs, engine.xai_daily_limit, engine.gpu_memory_threshold, gaius.x.sync.poll_interval_s, gaius.x.sync.batch_size]
-env_vars: [XAI_API_KEY, CEREBRAS_API_KEY, X_CLIENT_ID, X_CLIENT_SECRET, X_REDIRECT_URI]
+env_vars: [XAI_API_KEY, CEREBRAS_API_KEY, X_API_CLIENT_ID, X_API_CLIENT_SECRET, X_CALLBACK_URL]
 grpc_services: [GaiusService]
 call_paths:
   orchestrator: mcp.orchestrator_start→OrchestratorService.ensure_endpoint→VLLMController.start
