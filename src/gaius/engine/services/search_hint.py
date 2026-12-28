@@ -147,6 +147,13 @@ async def collect_search(
         except Exception as e:
             log.warning("kb search failed: %s", e)
             notes.append(f"kb: {e}"[:160])
+        try:
+            from gaius.engine.services.foundry_traces import search_traces
+
+            hits.extend(search_traces(q))
+        except Exception as e:
+            log.warning("foundry trace search failed: %s", e)
+            notes.append(str(e)[:160])
     if kind in ("web", "all"):
         key = (
             os.environ.get("BRAVE_API_KEY")
