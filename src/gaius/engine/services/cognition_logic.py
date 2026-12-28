@@ -322,11 +322,14 @@ async def process_cognition_cycle(
             from gaius.flows.trace_spans import COGNITION_PRODUCT, commit_thoughts
 
             try:
-                commit_thoughts(thoughts, product_id=COGNITION_PRODUCT)
+                tx_id = commit_thoughts(thoughts, product_id=COGNITION_PRODUCT)
             except DataProductError as err:
                 result.success = False
                 result.error = str(err)
                 return result
+            if isinstance(tx_id, str) and tx_id:
+                for thought in thoughts:
+                    thought["tx_id"] = tx_id
 
         # Save thoughts to database and zettelkasten
         saved_ids, kb_path = await _save_thoughts(db_pool, thoughts)
@@ -1129,19 +1132,25 @@ async def _save_thoughts(db_pool, thoughts: list[dict]) -> tuple[list[str], str 
                 # Parser puts main text in "summary" key, which maps to "content" column
                 content = thought.get("summary") or thought.get("content") or thought.get("title", "No content")
                 salience = thought.get("salience", 0.5)
+                tx_id = str(thought.get("tx_id") or "")
+                context = {"tx_id": tx_id} if tx_id else {}
 
-                # Save to database with shared kb_path
+                # Save to database with shared kb_path. tx_id is the warehouse join.
                 await conn.execute(
                     """
-                    INSERT INTO cognition_thoughts (id, thought_type, title, content, salience, created_at, note_path)
-                    VALUES ($1, $2, $3, $4, $5, NOW(), $6)
+                    INSERT INTO cognition_thoughts (
+                        id, thought_type, title, content, salience, created_at,
+                        note_path, generation_context
+                    )
+                    VALUES ($1, $2, $3, $4, $5, NOW(), $6, $7::jsonb)
                     """,
                     thought_id,
                     thought_type,
                     title,
                     content,
                     salience,
-                    kb_path,  # All thoughts in this cycle share the same note
+                    kb_path,
+                    json.dumps(context),
                 )
 
                 saved_ids.append(thought_id)

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -278,6 +279,19 @@ async def run_acp_label(
                     f"model={model!r} reply={reply[:800]!r}"
                 )
                 raise
+            from gaius.engine.services.clt_warehouse import write_label
+
+            evidence = (
+                f"admitted:{case.item_ids[0]}" if case.item_ids else case.clt_uri
+            )
+            await write_label(
+                pool,
+                layer=case.layer,
+                feature_idx=case.feature_idx,
+                label=parsed["prefLabel"],
+                valid_from_ns=time.time_ns(),
+                evidence_ref=evidence,
+            )
             set_pref_label(case.notation, parsed["prefLabel"])
             exemplars = await current_exemplars(pool, case.layer, case.feature_idx)
             await upsert_pref_label(

@@ -46,10 +46,12 @@ def _collapse_features(raw: list[dict[str, Any]]) -> list[tuple[int, int, float]
 
 async def run_probe_batch(pool: Any, *, gpu_index: int = 4) -> dict[str, Any]:
     from gaius.engine.services.clt_service import get_clt_service
+    from gaius.engine.services.clt_warehouse import activation_rows, write_activations
     from gaius.engine.services.feature_tape import (
         ensure_tape,
         insert_activations,
         pick_unprobed_inflow,
+        pick_unprobed_thoughts,
         tape_stats,
     )
 
@@ -109,9 +111,8 @@ async def run_probe_batch(pool: Any, *, gpu_index: int = 4) -> dict[str, Any]:
             text = to_plain_text(f"{row['title']}\n\n{row['body']}")
         return text[:4000]
 
-    for row in items:
-        text = await _aio.to_thread(_source_text, row)
-        event_id = f"inflow:{row['id']}"
+    async def _record(event_id: str, stream: str, source_id: str, ts, text: str, ref: str):
+        nonlocal probed, rows_written
         resp = await _aio.to_thread(
             svc._send_command,
             {"method": "extract", "params": {"text": text, "top_k": 32}},
@@ -119,19 +120,45 @@ async def run_probe_batch(pool: Any, *, gpu_index: int = 4) -> dict[str, Any]:
         )
         if "error" in resp:
             logger.warning("CLT extract failed %s: %s", event_id, resp["error"])
-            continue
-        feats = _collapse_features(resp.get("result", {}).get("features") or [])
+            return
+        raw = resp.get("result", {}).get("features") or []
+        landed = activation_rows(raw, ts=ts, text=text, ref=ref, agent="clt")
+        await write_activations(pool, landed)
+        feats = _collapse_features(raw)
         n = await insert_activations(
             pool,
             event_id=event_id,
-            stream="inflow",
-            source_id=str(row["id"]),
-            ts=row["fetched_at"],
+            stream=stream,
+            source_id=source_id,
+            ts=ts,
             rows=feats,
             worker=worker,
         )
         probed += 1
         rows_written += n
+
+    for row in items:
+        text = await _aio.to_thread(_source_text, row)
+        ref = str(row["kb_path"] or "") or f"content:{row['id']}"
+        await _record(
+            f"inflow:{row['id']}",
+            "inflow",
+            str(row["id"]),
+            row["fetched_at"],
+            text,
+            ref,
+        )
+
+    thoughts = await pick_unprobed_thoughts(pool, since=since, limit=BATCH)
+    for thought in thoughts:
+        await _record(
+            f"thought:{thought['id']}",
+            "cognition",
+            str(thought["id"]),
+            thought["created_at"],
+            str(thought["content"] or ""),
+            str(thought["tx_id"]),
+        )
 
     stats = await tape_stats(pool, since=since)
     return {

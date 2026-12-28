@@ -91,6 +91,28 @@ async def pick_unprobed_inflow(pool: Any, *, since, limit: int) -> list[Any]:
         )
 
 
+async def pick_unprobed_thoughts(pool: Any, *, since, limit: int) -> list[Any]:
+    """Agent texts whose warehouse tx id is not yet on the tape."""
+    async with pool.acquire() as conn:
+        return await conn.fetch(
+            """
+            SELECT id, content, created_at,
+                   generation_context->>'tx_id' AS tx_id
+              FROM cognition_thoughts
+             WHERE created_at >= $1
+               AND COALESCE(generation_context->>'tx_id', '') <> ''
+               AND NOT EXISTS (
+                   SELECT 1 FROM feature_tape t
+                    WHERE t.event_id = 'thought:' || id::text
+               )
+             ORDER BY created_at DESC
+             LIMIT $2
+            """,
+            since,
+            limit,
+        )
+
+
 async def tape_stats(pool: Any, *, since) -> dict[str, Any]:
     async with pool.acquire() as conn:
         total = await conn.fetchval(
