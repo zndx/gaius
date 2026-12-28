@@ -8,9 +8,11 @@ Reference:
 - https://kserve.github.io/website/latest/modelserving/v1beta1/torchserve/
 """
 
+import json
 import logging
+import re
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import grpc
 from grpc import aio
@@ -35,10 +37,105 @@ from ...generated import (
 )
 from gaius.core.budgets import REASONING_MAX_TOKENS
 
+_BRACKET_TOOL = re.compile(r"\[tool_call:\s*([A-Za-z0-9_.:-]+)\]")
+
 if TYPE_CHECKING:
     from ..server import ServiceRegistry
 
 logger = logging.getLogger(__name__)
+
+
+def _bytes_input(tensor) -> str:
+    if tensor.contents.bytes_contents:
+        return tensor.contents.bytes_contents[0].decode("utf-8")
+    return ""
+
+
+def openai_tools(raw: str) -> list[dict[str, Any]]:
+    """OpenAI tools[] from either that array or Foundry's Tool JSON.
+
+    Foundry's OIP client marshals ``{Name, Description, InputSchema}``.
+    Engine/Complete sends ``{type: function, function: {...}}``. Both become
+    the tools[] vLLM's parser accepts.
+    """
+    data = json.loads(raw)
+    if not isinstance(data, list) or not data:
+        raise ValueError(
+            "tools_json must be a non-empty tools array.\n"
+            "  Guru: #GR.00000011.TOOLSJSON"
+        )
+    out: list[dict[str, Any]] = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        function = item.get("function") if item.get("type") == "function" else None
+        if isinstance(function, dict) and function.get("name"):
+            out.append(item)
+            continue
+        name = str(item.get("Name") or item.get("name") or "").strip()
+        if not name:
+            continue
+        schema = item.get("InputSchema") or item.get("parameters") or item.get("input_schema") or {}
+        if isinstance(schema, str):
+            schema = json.loads(schema) if schema else {}
+        if not isinstance(schema, dict):
+            schema = {}
+        out.append(
+            {
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "description": str(item.get("Description") or item.get("description") or ""),
+                    "parameters": schema,
+                },
+            }
+        )
+    if not out:
+        raise ValueError(
+            "tools_json did not contain a callable tool.\n"
+            "  Guru: #GR.00000011.TOOLSJSON"
+        )
+    return out
+
+
+def tool_calls_wire(calls: list[dict[str, Any]]) -> str:
+    """Foundry reads ``[{id, name, arguments}]`` with arguments as an object."""
+    rendered = []
+    for call in calls:
+        name = str(call.get("name") or "").strip()
+        if not name:
+            continue
+        raw = call.get("arguments_json", call.get("arguments", "{}"))
+        if isinstance(raw, str):
+            try:
+                parsed = json.loads(raw) if raw.strip() else {}
+            except json.JSONDecodeError:
+                parsed = {}
+        else:
+            parsed = raw
+        if not isinstance(parsed, (dict, list)):
+            parsed = {}
+        rendered.append(
+            {
+                "id": str(call.get("id") or ""),
+                "name": name,
+                "arguments": parsed,
+            }
+        )
+    return json.dumps(rendered)
+
+
+def _promote_bracket_calls(content: str) -> tuple[str, list[dict[str, Any]]]:
+    """A model that was not given tools[] sometimes writes ``[tool_call: name]``."""
+    found = _BRACKET_TOOL.findall(content or "")
+    if not found:
+        return content, []
+    cleaned = _BRACKET_TOOL.sub("", content).strip()
+    calls = [
+        {"id": "", "name": name, "arguments_json": "{}"}
+        for name in found
+    ]
+    return cleaned, calls
 
 # Server version
 SERVER_VERSION = "0.2.0"
@@ -239,17 +336,21 @@ class InferenceServicer(GRPCInferenceServiceServicer):
         # Extract prompt from inputs
         prompt = ""
         system_prompt = ""
+        tools_json = ""
+        messages_json = ""
         max_tokens = REASONING_MAX_TOKENS
         temperature = 0.7
 
         for input_tensor in request.inputs:
+            text = _bytes_input(input_tensor)
             if input_tensor.name == "prompt":
-                # Get prompt from tensor contents
-                if input_tensor.contents.bytes_contents:
-                    prompt = input_tensor.contents.bytes_contents[0].decode("utf-8")
+                prompt = text
             elif input_tensor.name == "system_prompt":
-                if input_tensor.contents.bytes_contents:
-                    system_prompt = input_tensor.contents.bytes_contents[0].decode("utf-8")
+                system_prompt = text
+            elif input_tensor.name == "tools_json":
+                tools_json = text
+            elif input_tensor.name == "messages_json":
+                messages_json = text
 
         # Extract parameters
         for key, value in request.parameters.items():
@@ -258,27 +359,56 @@ class InferenceServicer(GRPCInferenceServiceServicer):
             elif key == "temperature":
                 temperature = float(value.double_param)
 
-        if not prompt:
+        if not prompt and not messages_json:
             context.set_code(grpc.StatusCode.INVALID_ARGUMENT)
             context.set_details("No prompt provided in inputs")
             return ModelInferResponse(model_name=model_name, id=request.id)
+
+        extra_body = None
+        if tools_json.strip():
+            try:
+                extra_body = {"tools": openai_tools(tools_json), "tool_choice": "auto"}
+            except (ValueError, json.JSONDecodeError) as exc:
+                context.set_code(grpc.StatusCode.INVALID_ARGUMENT)
+                context.set_details(str(exc))
+                return ModelInferResponse(model_name=model_name, id=request.id)
+        messages = None
+        if messages_json.strip():
+            from .zndx_engine_servicer import parse_messages_json
+
+            try:
+                messages = parse_messages_json(messages_json)
+            except ValueError as exc:
+                context.set_code(grpc.StatusCode.INVALID_ARGUMENT)
+                context.set_details(str(exc))
+                return ModelInferResponse(model_name=model_name, id=request.id)
 
         try:
             # Perform inference via backend router
             result = await self._services.backend_router.complete(
                 prompt=prompt,
                 agent_alias=model_name,
-                system_prompt=system_prompt,
+                system_prompt=system_prompt or None,
+                messages=messages,
                 temperature=temperature,
                 max_tokens=max_tokens,
+                extra_body=extra_body,
             )
 
             # Build response
             latency_ms = (time.time() - start_time) * 1000
+            content = result.content or ""
+            calls = list(getattr(result, "tool_calls", None) or [])
+            if not calls:
+                content, calls = _promote_bracket_calls(content)
+            if calls:
+                from gaius.engine.backends.vllm_controller import parse_qwen_tool_call_markup
+
+                content, _parsed = parse_qwen_tool_call_markup(content)
 
             # Create output tensor with completion
             output_contents = InferTensorContents(
-                bytes_contents=[result.content.encode("utf-8")]
+                bytes_contents=[content.encode("utf-8")]
             )
 
             response = ModelInferResponse(
@@ -299,6 +429,12 @@ class InferenceServicer(GRPCInferenceServiceServicer):
             response.parameters["latency_ms"].double_param = latency_ms
             response.parameters["backend"].string_param = result.backend
             response.parameters["model"].string_param = result.model
+            finish = getattr(result, "finish_reason", "") or ""
+            if calls:
+                response.parameters["tool_calls"].string_param = tool_calls_wire(calls)
+                finish = finish or "tool_calls"
+            if finish:
+                response.parameters["finish_reason"].string_param = finish
 
             logger.debug(
                 f"ModelInfer: {model_name} completed in {latency_ms:.1f}ms "
