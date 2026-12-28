@@ -195,6 +195,7 @@ async def store_consolidation(
     *,
     model: str = "",
     tokens: int = 0,
+    tx_id: str = "",
 ) -> str:
     """Insert or replace the active consolidation thought for this slice."""
     existing = await conn.fetchval(
@@ -208,9 +209,10 @@ async def store_consolidation(
         """,
         slice_id,
     )
-    context = json.dumps(
-        {"slice_id": slice_id, "source": "theta_cycle", "form": "well"}
-    )
+    context_body = {"slice_id": slice_id, "source": "theta_cycle", "form": "well"}
+    if tx_id:
+        context_body["tx_id"] = tx_id
+    context = json.dumps(context_body)
     if existing is not None:
         await conn.execute(
             """
@@ -279,6 +281,38 @@ async def load_groundings(conn: Any, slice_id: str) -> list[dict[str, Any]]:
     return list(raw or [])
 
 
+async def persist_well(
+    conn: Any,
+    slice_id: str,
+    draft: dict[str, str],
+    *,
+    model: str = "",
+    tokens: int = 0,
+    review: Any = None,
+) -> str:
+    """Commit the well to the warehouse, then keep the Postgres row.
+
+    A failed review does not insert or replace the consolidation thought.
+    """
+    from gaius.flows.trace_spans import THETA_PRODUCT, commit_thoughts
+
+    tx_id = commit_thoughts(
+        [
+            {
+                "type": "consolidation",
+                "title": draft.get("title") or "",
+                "summary": draft.get("summary") or "",
+                "content": draft.get("content") or "",
+            }
+        ],
+        product_id=THETA_PRODUCT,
+        review=review,
+    )
+    return await store_consolidation(
+        conn, slice_id, draft, model=model, tokens=tokens, tx_id=tx_id
+    )
+
+
 async def close_week_understanding(
     dsn: str,
     slice_id: str,
@@ -335,7 +369,7 @@ async def close_week_understanding(
                     f"{NOUNDERSTANDING} week {slice_id} did not produce an understanding "
                     "the cognition loop can carry"
                 )
-            thought_id = await store_consolidation(
+            thought_id = await persist_well(
                 conn, slice_id, draft, model=model, tokens=tokens
             )
             clouds = [item["name"] for item in inklings if item.get("kind") == "cloud"]
@@ -381,6 +415,12 @@ async def attach_week_understanding(
         )
     except Exception as exc:  # noqa: BLE001 — the ledger must record the miss
         err = str(exc).strip() or NOUNDERSTANDING
+        if err.startswith("#AX."):
+            out["success"] = False
+            out["error"] = err
+            out["guru_code"] = err.split()[0]
+            out["stage"] = "understand"
+            return out
         if NOUNDERSTANDING not in err:
             err = f"{NOUNDERSTANDING} {err}"
         out["success"] = False

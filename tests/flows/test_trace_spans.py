@@ -13,6 +13,38 @@ from gaius.flows.trace_spans import (
 )
 
 
+@pytest.mark.asyncio
+async def test_theta_well_is_not_stored_when_review_fails():
+    from gaius.engine.services.theta_understanding import persist_well
+
+    class Conn:
+        def __init__(self):
+            self.calls = 0
+
+        async def fetchval(self, *args, **kwargs):
+            self.calls += 1
+            return None
+
+        async def execute(self, *args, **kwargs):
+            self.calls += 1
+
+    conn = Conn()
+
+    def review(product_id, facts, *, kind, summary):
+        assert product_id == "gaius.theta.cycle"
+        assert facts["thought_type.thought-0"] == "consolidation"
+        raise DataProductError(GURU_NOREVIEW, product_id, "down")
+
+    with pytest.raises(DataProductError):
+        await persist_well(
+            conn,
+            "2026-W52",
+            {"title": "week", "summary": "held", "content": "the well"},
+            review=review,
+        )
+    assert conn.calls == 0
+
+
 def test_cycle_product_records_thought_type_not_a_weight():
     product = cycle_product(
         [{"type": "pattern", "summary": "Raft mentions are up"}],
