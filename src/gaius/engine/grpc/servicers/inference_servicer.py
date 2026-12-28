@@ -312,3 +312,24 @@ class InferenceServicer(GRPCInferenceServiceServicer):
             context.set_code(grpc.StatusCode.INTERNAL)
             context.set_details(str(e))
             return ModelInferResponse(model_name=model_name, id=request.id)
+
+    async def ModelStreamInfer(self, request_iterator, context: aio.ServicerContext):
+        """One completion as a stream frame.
+
+        Foundry's agent calls this RPC. The frame carries the completion and
+        finish_reason so the caller can stop. A missing request is refused.
+        """
+        request = None
+        async for item in request_iterator:
+            request = item
+            break
+        if request is None:
+            await context.abort(
+                grpc.StatusCode.INVALID_ARGUMENT,
+                "a stream needs a request",
+            )
+            return
+        response = await self.ModelInfer(request, context)
+        if response.outputs and "finish_reason" not in response.parameters:
+            response.parameters["finish_reason"].string_param = "stop"
+        yield response

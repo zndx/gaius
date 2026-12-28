@@ -65,6 +65,11 @@ class GRPCInferenceServiceStub:
                 request_serializer=open__inference__grpc__pb2.ModelInferRequest.SerializeToString,
                 response_deserializer=open__inference__grpc__pb2.ModelInferResponse.FromString,
                 _registered_method=True)
+        self.ModelStreamInfer = channel.stream_stream(
+                '/inference.GRPCInferenceService/ModelStreamInfer',
+                request_serializer=open__inference__grpc__pb2.ModelInferRequest.SerializeToString,
+                response_deserializer=open__inference__grpc__pb2.ModelInferResponse.FromString,
+                _registered_method=True)
 
 
 class GRPCInferenceServiceServicer:
@@ -120,6 +125,13 @@ class GRPCInferenceServiceServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def ModelStreamInfer(self, request_iterator, context):
+        """Full-duplex OIP stream. Signals-protocol engines must register this RPC.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_GRPCInferenceServiceServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -150,6 +162,11 @@ def add_GRPCInferenceServiceServicer_to_server(servicer, server):
             ),
             'ModelInfer': grpc.unary_unary_rpc_method_handler(
                     servicer.ModelInfer,
+                    request_deserializer=open__inference__grpc__pb2.ModelInferRequest.FromString,
+                    response_serializer=open__inference__grpc__pb2.ModelInferResponse.SerializeToString,
+            ),
+            'ModelStreamInfer': grpc.stream_stream_rpc_method_handler(
+                    servicer.ModelStreamInfer,
                     request_deserializer=open__inference__grpc__pb2.ModelInferRequest.FromString,
                     response_serializer=open__inference__grpc__pb2.ModelInferResponse.SerializeToString,
             ),
