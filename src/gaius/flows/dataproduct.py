@@ -174,6 +174,7 @@ def review_via_signals(
         "    'kind': ev.get('kind'),\n"
         "    'brief_path': str(path),\n"
         "    'assessment': ev.get('assessment'),\n"
+        "    'trace_committed': ev.get('trace_committed'),\n"
         "}))\n"
     )
     payload = {"product_id": product_id, "kind": kind, "summary": summary, "product": facts}

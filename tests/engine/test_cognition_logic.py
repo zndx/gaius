@@ -436,6 +436,9 @@ SALIENCE: 0.8""",
         """Successfully generates thoughts."""
         # Mock _save_thoughts to return saved IDs
         with patch(
+            "gaius.flows.trace_spans.commit_thoughts",
+            return_value="tx-1",
+        ), patch(
             "gaius.engine.services.cognition_logic._save_thoughts",
             new_callable=AsyncMock,
             return_value=(["thought-1"], "scratch/2025-01-08/thoughts.md"),
@@ -454,6 +457,9 @@ SALIENCE: 0.8""",
     async def test_cognition_cycle_records_duration(self, mock_db_pool, mock_inference_client):
         """Duration is recorded."""
         with patch(
+            "gaius.flows.trace_spans.commit_thoughts",
+            return_value="tx-1",
+        ), patch(
             "gaius.engine.services.cognition_logic._save_thoughts",
             new_callable=AsyncMock,
             return_value=([], None),

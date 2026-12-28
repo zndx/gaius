@@ -317,6 +317,17 @@ async def process_cognition_cycle(
             trigger_reason=trigger_reason,
         )
 
+        if thoughts:
+            from gaius.flows.dataproduct import DataProductError
+            from gaius.flows.trace_spans import COGNITION_PRODUCT, commit_thoughts
+
+            try:
+                commit_thoughts(thoughts, product_id=COGNITION_PRODUCT)
+            except DataProductError as err:
+                result.success = False
+                result.error = str(err)
+                return result
+
         # Save thoughts to database and zettelkasten
         saved_ids, kb_path = await _save_thoughts(db_pool, thoughts)
 
