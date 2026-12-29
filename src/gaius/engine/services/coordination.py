@@ -282,6 +282,12 @@ def dict_to_proto(d: dict[str, Any]) -> Any:
 # ── pure view logic ──────────────────────────────────────────────────────────
 # Cards left beside a 4-GPU thinking process on 0–3. One embedder each.
 LEFTOVER_EMBED_GPUS = (5, 4)
+_EMBED_READY = frozenset({"healthy", "running", "ready"})
+# While an interactive deploy holds the leftover cards, scheduled work
+# (CLT ticks, standing embedders) must not load back onto them. Cleared
+# when that activity releases so the Airflow schedule can place them again.
+_imperative_leftover = False
+GURU_IMPERATIVE = "#CO.00000012.IMPERATIVE"
 
 
 @dataclass(frozen=True)
@@ -303,11 +309,77 @@ class ModelOrder:
     gpus: tuple[int, ...] = ()
 
 
+def imperative_leftover_held() -> bool:
+    """True while an interactive deploy owns the leftover cards."""
+    return _imperative_leftover
+
+
+def set_imperative_leftover(held: bool) -> None:
+    global _imperative_leftover
+    _imperative_leftover = bool(held)
+
+
+def holder_disposition(command: str, workload: str) -> str:
+    """``imperative`` or ``declarative``.
+
+    Imperative is an interactive deployment already in force: thinking,
+    a decisions replica, or moshi for an AgentRTC session. Declarative is
+    the Airflow schedule: CLT, a standing embedder, anything else parked
+    by a cron tick. An interactive request may evict declarative work.
+    It does not evict another imperative holder.
+    """
+    if workload == "thinking" or workload == "d3" or str(workload).startswith("d3-flash"):
+        return "imperative"
+    text = (command or "").lower()
+    if any(mark in text for mark in ("moshi", "d3_server")):
+        return "imperative"
+    if "vllm" in text and "embed" not in text:
+        return "imperative"
+    return "declarative"
+
+
+def embed_card_decision(gpu: int, occupants: list[Any]) -> str:
+    """``free``, ``reclaim``, or ``wait`` for one leftover card.
+
+    A free card is taken. A declarative holder is stopped so the
+    interactive embedder can bind the card. An imperative holder stays.
+    """
+    holders = [
+        occ
+        for occ in occupants
+        if int(getattr(occ, "gpu", -1)) == int(gpu)
+        and int(getattr(occ, "memory_mib", 0) or 0) > 100
+    ]
+    if not holders:
+        return "free"
+    if any(
+        holder_disposition(str(getattr(occ, "command", "")), str(getattr(occ, "workload", "")))
+        == "imperative"
+        for occ in holders
+    ):
+        return "wait"
+    return "reclaim"
+
+
+def embed_order_ready(order: ModelOrder, endpoints: dict[str, Any]) -> bool:
+    """True when every replica this embed order asked for is up."""
+    if order.start != "embed":
+        return True
+    for gpu in order.gpus:
+        status = str((endpoints.get(f"embed-{int(gpu)}") or {}).get("status") or "").lower()
+        if status not in _EMBED_READY:
+            return False
+    return True
+
+
 def model_orders(view: dict[str, dict[str, Any]], project: str = PROJECT) -> list[ModelOrder]:
-    """RUNNING activities that yield an endpoint and deploy another.
+    """RUNNING activities that deploy a model.
 
     ``gaius.endpoint.thinking=yield`` plus ``gaius.endpoint.vision=deploy``
     is the AgentRTC vision swap. NVFP4 is ignored. Tensor parallel is 2 or 4.
+
+    ``gaius.endpoint.embed=deploy`` with ``gaius.embed.replicas`` keeps
+    thinking and names leftover cards ``(5, 4)``, one process each.
     """
     prefix = f"{project}."
     endpoint = prefix + "endpoint."
@@ -957,14 +1029,21 @@ class CoordinationWatcher:
             if callable(fn):
                 fn(order)
             applied.pop(aid, None)
+        endpoints: dict[str, Any] = {}
+        status_fn = getattr(self.orchestrator, "get_status", None)
+        if callable(status_fn):
+            endpoints = (status_fn() or {}).get("endpoints") or {}
         for aid, order in wanted.items():
-            if applied.get(aid) == order:
+            if applied.get(aid) == order and embed_order_ready(order, endpoints):
                 continue
             fn = getattr(self.orchestrator, "apply_model_order", None)
             if not callable(fn):
                 continue
             fn(order)
-            applied[aid] = order
+            if order.start != "embed" or embed_order_ready(order, endpoints):
+                applied[aid] = order
+            else:
+                applied.pop(aid, None)
         self._model_orders = applied
 
     def _cede(self, alias: str, a: dict[str, Any]) -> None:

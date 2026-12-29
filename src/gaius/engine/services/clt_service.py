@@ -203,6 +203,16 @@ class CLTService:
         """
         if self._loaded and self._worker is not None and self._worker.poll() is None:
             return
+        from gaius.engine.services.coordination import (
+            GURU_IMPERATIVE,
+            imperative_leftover_held,
+        )
+
+        if imperative_leftover_held():
+            raise RuntimeError(
+                f"{GURU_IMPERATIVE} scheduled CLT waits; an interactive deploy "
+                "holds the leftover cards. The Airflow tick runs again after release."
+            )
 
         # Use orchestrator-assigned GPU (validated in __init__)
         # Spawn worker subprocess with isolated GPU

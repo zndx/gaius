@@ -1,7 +1,12 @@
 """A RUNNING activity can order Gaius to yield thinking and deploy vision."""
 import asyncio
+from types import SimpleNamespace
 
-from gaius.engine.services.coordination import ModelOrder, model_orders
+from gaius.engine.services.coordination import (
+    ModelOrder,
+    embed_card_decision,
+    model_orders,
+)
 from gaius.engine.services.orchestrator_service import OrchestratorService
 
 
@@ -123,6 +128,26 @@ def test_embed_deploy_keeps_thinking_and_uses_leftover_cards() -> None:
             gpus=(5, 4),
         )
     ]
+
+
+def _occ(gpu: int, workload: str, command: str, memory: int = 8000) -> SimpleNamespace:
+    return SimpleNamespace(gpu=gpu, workload=workload, command=command, memory_mib=memory, pid=1000 + gpu)
+
+
+def test_a_free_leftover_card_is_taken() -> None:
+    assert embed_card_decision(5, []) == "free"
+
+
+def test_scheduled_work_yields_and_an_interactive_holder_does_not() -> None:
+    clt = _occ(4, "clt", "python -m gaius.engine.services.clt_worker")
+    moshi = _occ(5, "resident-9", "/home/rch/.cargo/bin/moshi-server worker")
+    assert embed_card_decision(4, [clt]) == "reclaim"
+    assert embed_card_decision(5, [moshi]) == "wait"
+
+
+def test_thinking_on_a_leftover_card_is_not_taken() -> None:
+    thinking = _occ(5, "thinking", "vllm serve Qwen/Qwen3.8-27B")
+    assert embed_card_decision(5, [thinking]) == "wait"
 
 
 def test_hold_uptime_is_not_a_deploy() -> None:

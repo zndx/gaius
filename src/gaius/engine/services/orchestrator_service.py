@@ -719,15 +719,53 @@ class OrchestratorService:
             cfg.endpoint.tensor_parallel = tensor_parallel
 
     async def _apply_embed_order(self, order: Any) -> None:
-        """One embedder per leftover card. Thinking is not stopped."""
+        """One embedder per leftover card. Declarative holders are evicted."""
+        from gaius.engine.resources.gpu_occupancy import list_occupants
+        from gaius.engine.services.coordination import (
+            embed_card_decision,
+            set_imperative_leftover,
+        )
+
+        set_imperative_leftover(True)
         model = str(getattr(order, "model", "") or "")
+        occupants = await asyncio.to_thread(list_occupants)
         for gpu in tuple(getattr(order, "gpus", ()) or ()):
+            decision = embed_card_decision(int(gpu), occupants)
+            if decision == "wait":
+                logger.info(
+                    "embed-%s waits; GPU %s is held by an imperative workload",
+                    gpu,
+                    gpu,
+                )
+                continue
+            if decision == "reclaim":
+                await asyncio.to_thread(self._reclaim_declarative_card, int(gpu))
             alias = f"embed-{int(gpu)}"
             self._ensure_embed_agent(alias, model, port=8100 + int(gpu))
             try:
                 await self.start_endpoint(alias, gpu_ids=[int(gpu)])
             except Exception:
                 logger.exception("start %s on GPU %s failed", alias, gpu)
+
+    def _reclaim_declarative_card(self, gpu: int) -> None:
+        """Stop a scheduled holder. The Airflow tick reloads it after release."""
+        from gaius.engine.resources.gpu_occupancy import list_occupants, terminate_occupant
+
+        holders = [
+            occ
+            for occ in list_occupants()
+            if occ.gpu == int(gpu) and occ.memory_mib > 100 and occ.workload != "thinking"
+        ]
+        if not holders:
+            return
+        if any(occ.workload == "clt" for occ in holders):
+            from gaius.engine.services.clt_service import stop_resident_clt_workers
+
+            stop_resident_clt_workers()
+        for occ in holders:
+            if occ.workload == "clt":
+                continue
+            terminate_occupant(occ.pid)
 
     def _ensure_embed_agent(self, alias: str, model: str, port: int) -> None:
         if self.config is None or not model:
@@ -754,6 +792,9 @@ class OrchestratorService:
                     await self.stop_endpoint(alias)
                 except Exception:
                     logger.exception("stop %s after embed activity failed", alias)
+            from gaius.engine.services.coordination import set_imperative_leftover
+
+            set_imperative_leftover(False)
             return
         start = str(getattr(order, "start", "") or "")
         if start:
