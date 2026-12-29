@@ -44,6 +44,15 @@ stream and is redialled; a Signals that predates the Activity RPCs
   the activity is in force. pg_cron is NOT a fallback for enabled kinds — that
   hid WatchActivities STREAMDROP for days. Missed Airflow ticks and a dead
   watch stream are first-class failures on Engine/Status.
+
+The active workload profile is that view joined to ``Scheduler/ListWorkloads``.
+``ListWorkloads`` is the catalogue peers submitted: id, kind, dag, runner,
+source, and the postures a run of that workload would carry. A catalogue row
+is not a running workload. A RUNNING activity is the Airflow run in force.
+Its ``claims[].gpu`` values are queue-token counts, not device indexes, and
+its postures are the endpoint intent for that run only. Gaius resolves the
+profile to the model processes it should have up. Signals does not report
+which card a model occupies, and it does not start those processes.
 """
 
 from __future__ import annotations
@@ -172,9 +181,12 @@ RPC_TIMEOUT_S = 15.0
 PROJECT = "gaius"
 POSTURE_HOLD_UPTIME = "hold-uptime"
 POSTURE_DEPLOY = "deploy"
-# Signals writes the same posture for kind `decisions`. Gaius sends it on
-# the declare so a Signals process that has not yet loaded the stamp still
-# broadcasts the handover. Light and heavy are the claims, not precludes.
+# Kind `decisions` is a queue-token handover: heavy floor 4, light floor 2.
+# `claims[].gpu` counts tokens on a YuniKorn leaf. It does not name a device.
+# Gaius sends `federation.gpu=yield` on the declare so a Signals process that
+# has not yet loaded the stamp still broadcasts the handover. Light and heavy
+# are the claims, not precludes. Signals stores the activity; this engine
+# decides which of its processes the running activity requires.
 DECISIONS_KIND = "decisions"
 DECISIONS_KINDS = frozenset({"decisions", "systemone"})
 AGENT_RTC_LEAF = "root.internal.inference.agent-rtc"
@@ -495,8 +507,10 @@ def model_orders(view: dict[str, dict[str, Any]], project: str = PROJECT) -> lis
     ``gaius.endpoint.thinking=yield`` plus ``gaius.endpoint.vision=deploy``
     is the AgentRTC vision swap. NVFP4 is ignored. Tensor parallel is 2 or 4.
 
-    ``gaius.endpoint.embed=deploy`` with ``gaius.embed.replicas`` keeps
-    thinking and names leftover cards ``(5, 4)``, one process each.
+    ``gaius.endpoint.embed=deploy`` is read from a RUNNING activity, not from
+    a catalogue row. The replica count is the run's posture. Binding those
+    processes to leftover devices is this engine's placement, not a card
+    Signals assigned.
     """
     prefix = f"{project}."
     endpoint = prefix + "endpoint."
@@ -1412,9 +1426,10 @@ async def _scheduler_call(target: str, method: str, **fields: Any) -> Any:
 def decisions_handover_declaration() -> dict[str, Any]:
     """The activity Gaius declares when a workload asks for ``decisions``.
 
-    Signals is the indication peers read. This is the request that asks
-    Signals to publish it: the whole box (heavy 4 + light 2) and
-    ``federation.gpu=yield`` for every other project.
+    Signals stores the activity and asserts its claims. The claims are a
+    heavy floor of 4 tokens and a light floor of 2 tokens, plus
+    ``federation.gpu=yield`` for every other project. They are not a device
+    map. This engine reads the running activity and places its own replicas.
     """
     return {
         "kind": DECISIONS_KIND,
@@ -1422,8 +1437,8 @@ def decisions_handover_declaration() -> dict[str, Any]:
         "precludes": list(DECISIONS_PRECLUDES),
         "postures": {POSTURE_FEDERATION_GPU: POSTURE_YIELD},
         "reason": (
-            "decisions capability: thinking stays on the heavy queue and "
-            "dual-d3-flash takes both light GPUs"
+            "decisions capability: heavy floor 4 tokens, light floor 2 tokens; "
+            "this engine places its own replicas while the activity is running"
         ),
     }
 
