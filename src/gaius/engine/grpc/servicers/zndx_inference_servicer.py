@@ -1,0 +1,330 @@
+"""zndx.inference.v1.Inference on the same server as zndx.engine.v1.Engine.
+
+Signals is the only federation caller. This class is the one signals-protocol
+implementation. It does not dial the laptop and it does not publish the vLLM
+URL. The KServe registration stays until in-process callers move.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Any
+
+import grpc
+from grpc import aio
+
+from gaius.engine.capabilities import operating_profile
+from gaius.engine.generated.zndx.inference.v1 import inference_pb2 as ipb
+from gaius.engine.generated.zndx.inference.v1 import inference_pb2_grpc as ipb_grpc
+
+_HEALTHY = frozenset({"healthy", "running", "ready"})
+
+
+def hosted_capability(services: Any, name: str) -> tuple[str, dict[str, Any]] | None:
+    """The endpoint that serves model capability ``name``, if one is configured.
+
+    ``instruct`` is not a substitute for ``thinking``. A method capability
+    such as ``cot_reasoning`` is not a model and returns None.
+    """
+    raw = (name or "").strip()
+    if operating_profile(raw) is None:
+        return None
+    config = getattr(services, "config", None)
+    orch = getattr(services, "orchestrator_service", None)
+    endpoints = {}
+    if orch is not None and hasattr(orch, "get_status"):
+        endpoints = (orch.get_status() or {}).get("endpoints") or {}
+    agents = getattr(config, "agents", {}) if config is not None else {}
+    for alias, ep in endpoints.items():
+        if not isinstance(ep, dict):
+            continue
+        agent = agents.get(alias)
+        caps = list(getattr(agent, "capabilities", []) or []) if agent is not None else []
+        if raw == alias or raw in caps:
+            return alias, ep
+    return None
+
+
+def _healthy(ep: dict[str, Any] | None) -> bool:
+    if not ep:
+        return False
+    return str(ep.get("status") or "").lower() in _HEALTHY
+
+
+def _bytes_tensor(response: ipb.ModelInferResponse, name: str, text: str) -> None:
+    out = response.outputs.add()
+    out.name = name
+    out.datatype = "BYTES"
+    out.shape.append(1)
+    out.contents.bytes_contents.append(text.encode("utf-8"))
+
+
+def _frame(
+    *,
+    capability: str,
+    request_id: str,
+    tensor: str,
+    text: str,
+    model: str = "",
+    finish: str = "",
+    prompt_tokens: int = 0,
+    completion_tokens: int = 0,
+    tool_calls: str = "",
+) -> ipb.ModelInferResponse:
+    response = ipb.ModelInferResponse(model_name=capability, id=request_id)
+    _bytes_tensor(response, tensor, text)
+    response.parameters["capability"].string_param = capability
+    if model:
+        response.parameters["model"].string_param = model
+    if finish:
+        response.parameters["finish_reason"].string_param = finish
+    if prompt_tokens:
+        response.parameters["prompt_tokens"].int64_param = int(prompt_tokens)
+    if completion_tokens:
+        response.parameters["tokens_used"].int64_param = int(completion_tokens)
+    if tool_calls:
+        response.parameters["tool_calls"].string_param = tool_calls
+    return response
+
+
+def _finish(reason: str, *, tools: bool) -> str:
+    if reason == "length":
+        return "length"
+    if reason in {"cancelled", "superseded", "stop"}:
+        return reason
+    if tools:
+        return "stop"
+    return "stop"
+
+
+class ZndxInferenceServicer(ipb_grpc.InferenceServicer):
+    """The federation OIP face. vLLM stays a private HTTP call."""
+
+    def __init__(self, services: Any) -> None:
+        self._services = services
+        self._live = True
+
+    def mark_shutting_down(self) -> None:
+        self._live = False
+
+    async def ServerLive(self, request, context):
+        return ipb.ServerLiveResponse(live=self._live)
+
+    async def ServerReady(self, request, context):
+        orch = getattr(self._services, "orchestrator_service", None)
+        ready = False
+        if orch is not None and hasattr(orch, "get_status"):
+            for ep in ((orch.get_status() or {}).get("endpoints") or {}).values():
+                if isinstance(ep, dict) and _healthy(ep):
+                    ready = True
+                    break
+        return ipb.ServerReadyResponse(ready=ready)
+
+    async def ModelReady(self, request, context):
+        found = hosted_capability(self._services, request.name)
+        return ipb.ModelReadyResponse(ready=bool(found and _healthy(found[1])))
+
+    async def ServerMetadata(self, request, context):
+        return ipb.ServerMetadataResponse(
+            name="gaius-engine",
+            version="zndx.inference.v1",
+            extensions=["zndx.engine.v1.Engine", "zndx.inference.v1.Inference"],
+        )
+
+    async def ModelMetadata(self, request, context):
+        found = hosted_capability(self._services, request.name)
+        if found is None or not _healthy(found[1]):
+            await context.abort(
+                grpc.StatusCode.NOT_FOUND,
+                f"capability {request.name or '?'} is not a healthy model endpoint",
+            )
+        tensor = ipb.ModelMetadataResponse.TensorMetadata
+        return ipb.ModelMetadataResponse(
+            name=request.name,
+            versions=["v1"],
+            platform="vllm",
+            inputs=[
+                tensor(name="prompt", datatype="BYTES", shape=[1]),
+                tensor(name="messages", datatype="BYTES", shape=[1]),
+            ],
+            outputs=[tensor(name="completion", datatype="BYTES", shape=[1])],
+        )
+
+    async def ModelInfer(self, request, context):
+        name = (request.model_name or "").strip()
+        found = hosted_capability(self._services, name)
+        if found is None or not _healthy(found[1]):
+            await context.abort(
+                grpc.StatusCode.FAILED_PRECONDITION,
+                f"capability {name or '?'} is not ready",
+            )
+        last = None
+        async for frame in self._generate(request, cancel=None):
+            last = frame
+        return last
+
+    async def ModelStreamInfer(self, request_iterator, context):
+        async for request in request_iterator:
+            name = (request.model_name or "").strip()
+            found = hosted_capability(self._services, name)
+            if found is None or not _healthy(found[1]):
+                await context.abort(
+                    grpc.StatusCode.FAILED_PRECONDITION,
+                    f"capability {name or '?'} is not ready",
+                )
+            control = ""
+            if "control" in request.parameters:
+                control = request.parameters["control"].string_param
+            if control == "cancel":
+                yield _frame(
+                    capability=name,
+                    request_id=request.id,
+                    tensor="completion",
+                    text="",
+                    finish="cancelled",
+                )
+                return
+            try:
+                async for frame in self._generate(request, cancel=None):
+                    yield frame
+            except _Precondition as exc:
+                await context.abort(
+                    grpc.StatusCode.FAILED_PRECONDITION,
+                    f"capability {exc.capability} is not ready",
+                )
+
+    async def _generate(self, request, cancel):
+        name = (request.model_name or "").strip()
+        found = hosted_capability(self._services, name)
+        if found is None or not _healthy(found[1]):
+            yield _frame(
+                capability=name or "?",
+                request_id=request.id,
+                tensor="progress",
+                text=json.dumps({"phase": "refused", "detail": name or "?"}),
+                finish="stop",
+            )
+            raise _Precondition(name or "?")
+        alias, ep = found
+        profile = operating_profile(name)
+        yield _frame(
+            capability=name,
+            request_id=request.id,
+            tensor="progress",
+            text=json.dumps({"phase": "generating", "detail": name}),
+            model=str(ep.get("model") or ""),
+        )
+        vllm = getattr(getattr(self._services, "backend_router", None), "vllm", None)
+        if vllm is None or not hasattr(vllm, "iter_pieces"):
+            yield _frame(
+                capability=name,
+                request_id=request.id,
+                tensor="completion",
+                text="",
+                model=str(ep.get("model") or ""),
+                finish="stop",
+            )
+            return
+        from gaius.engine.backends.vllm_controller import VLLMRequest
+        from gaius.engine.grpc.servicers.inference_servicer import _bytes_input
+
+        prompt = ""
+        system = ""
+        for tensor in request.inputs:
+            text = _bytes_input(tensor)
+            if tensor.name == "prompt":
+                prompt = text
+            elif tensor.name == "system_prompt":
+                system = text
+        messages = []
+        if system:
+            messages.append({"role": "system", "content": system})
+        if prompt:
+            messages.append({"role": "user", "content": prompt})
+        req = VLLMRequest(
+            messages=messages or [{"role": "user", "content": prompt}],
+            agent_alias=alias,
+            model=str(ep.get("model") or ""),
+            temperature=0.2,
+            max_tokens=int(request.parameters["max_tokens"].int64_param) if "max_tokens" in request.parameters else 256,
+            enable_thinking=bool(profile and profile.thinking),
+            reasoning_effort=(profile.reasoning_effort if profile else "xhigh"),
+            preserve_thinking=bool(profile and profile.thinking),
+        )
+        content: list[str] = []
+        reasoning: list[str] = []
+        model = str(ep.get("model") or "")
+        finish = ""
+        usage: dict = {}
+        try:
+            async for ev in vllm.iter_pieces(req, cancel):
+                if cancel is not None and cancel.is_set():
+                    finish = "cancelled"
+                    break
+                kind = ev.get("kind")
+                if kind == "error":
+                    raise _Precondition(name)
+                if kind == "text":
+                    content.append(ev["text"])
+                    yield _frame(
+                        capability=name,
+                        request_id=request.id,
+                        tensor="text_delta",
+                        text=ev["text"],
+                        model=model,
+                    )
+                elif kind == "reasoning":
+                    reasoning.append(ev["text"])
+                    yield _frame(
+                        capability=name,
+                        request_id=request.id,
+                        tensor="reasoning_delta",
+                        text=ev["text"],
+                        model=model,
+                    )
+                elif kind == "model":
+                    model = ev.get("model") or model
+                elif kind == "usage":
+                    usage = ev.get("usage") or {}
+                elif kind == "finish":
+                    finish = ev.get("reason") or finish
+        except _Precondition:
+            raise
+        except Exception as exc:
+            await_context = getattr(request, "id", "")
+            del await_context
+            yield _frame(
+                capability=name,
+                request_id=request.id,
+                tensor="completion",
+                text="".join(content),
+                model=model,
+                finish="stop",
+            )
+            raise exc
+        if cancel is not None and cancel.is_set() and finish != "cancelled":
+            finish = "cancelled"
+        answer = "".join(content)
+        trace = "".join(reasoning)
+        final = ipb.ModelInferResponse(model_name=name, id=request.id)
+        if answer:
+            _bytes_tensor(final, "completion", answer)
+        if trace:
+            _bytes_tensor(final, "reasoning_content", trace)
+        if not answer and not trace:
+            _bytes_tensor(final, "completion", "")
+        final.parameters["capability"].string_param = name
+        final.parameters["model"].string_param = model
+        final.parameters["finish_reason"].string_param = _finish(finish, tools=False)
+        if usage.get("prompt_tokens"):
+            final.parameters["prompt_tokens"].int64_param = int(usage["prompt_tokens"])
+        if usage.get("completion_tokens"):
+            final.parameters["tokens_used"].int64_param = int(usage["completion_tokens"])
+        yield final
+
+
+class _Precondition(Exception):
+    def __init__(self, capability: str) -> None:
+        super().__init__(capability)
+        self.capability = capability

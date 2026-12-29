@@ -117,6 +117,22 @@ proto-generate:
         "$OUT_DIR/zndx/engine/v1/engine_pb2_grpc.py"
       mkdir -p "$OUT_DIR/zndx/engine/v1"
       echo "✓ Generated zndx.engine.v1 bindings"
+      if [[ -f "$ZNDX_PROTO/zndx/inference/v1/inference.proto" ]]; then
+        echo "Source:  $ZNDX_PROTO/zndx/inference/v1/inference.proto"
+        python -m grpc_tools.protoc \
+          -I="$ZNDX_PROTO" \
+          --python_out="$OUT_DIR" \
+          --grpc_python_out="$OUT_DIR" \
+          "$ZNDX_PROTO/zndx/inference/v1/inference.proto"
+        sed -i 's/^from zndx\.inference\.v1 import inference_pb2 as /from gaius.engine.generated.zndx.inference.v1 import inference_pb2 as /' \
+          "$OUT_DIR/zndx/inference/v1/inference_pb2_grpc.py"
+        mkdir -p "$OUT_DIR/zndx/inference/v1"
+        printf '%s\n' '"""Generated bindings for zndx.inference.v1 (signals-protocol)."""' \
+          'from . import inference_pb2, inference_pb2_grpc' \
+          '__all__ = ["inference_pb2", "inference_pb2_grpc"]' \
+          > "$OUT_DIR/zndx/inference/v1/__init__.py"
+        echo "✓ Generated zndx.inference.v1 bindings"
+      fi
       if [[ -f "$ZNDX_PROTO/zndx/scheduler/v1/scheduler.proto" ]]; then
         echo "Source:  $ZNDX_PROTO/zndx/scheduler/v1/scheduler.proto"
         python -m grpc_tools.protoc \

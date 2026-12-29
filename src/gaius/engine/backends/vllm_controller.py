@@ -1339,26 +1339,22 @@ class VLLMController:
             if fn.get("arguments"):
                 slot["function"]["arguments"] += fn["arguments"]
 
-    async def _stream_chat_completion(
-        self, port: int, payload: dict[str, Any], stall_s: float
-    ) -> dict[str, Any]:
-        """Stream a chat completion, supervising PROGRESS instead of wall clock.
+    async def _iter_chat_events(
+        self,
+        port: int,
+        payload: dict[str, Any],
+        stall_s: float,
+        cancel: Any | None = None,
+    ):
+        """Yield each streamed piece. A stall raises. ``cancel`` stops the read.
 
-        On a streaming response the httpx `read` timeout applies to each
-        chunk read, so it acts as a token-stall detector: generation may run
-        arbitrarily long while tokens keep arriving. Returns a dict shaped
-        like the non-streaming response (choices/message/usage) so the
-        existing parse is shared. Raises on stall — never a silent empty.
+        Pieces are ``{"kind": "text"|"reasoning"|"tool"|"finish"|"usage"|"model", ...}``.
+        The private vLLM URL never leaves this process.
         """
         import json as _json
 
-        content_parts: list[str] = []
-        reasoning_parts: list[str] = []
-        tool_calls_acc: list[dict[str, Any]] = []
-        finish_reason = ""
-        usage: dict[str, Any] = {}
-        model = str(payload.get("model") or "")
         chunks = 0
+        produced = 0
         try:
             async with self._client.stream(
                 "POST",
@@ -1372,39 +1368,34 @@ class VLLMController:
                     await response.aread()
                 response.raise_for_status()
                 async for line in response.aiter_lines():
+                    if cancel is not None and cancel.is_set():
+                        return
                     if not line.startswith("data:"):
                         continue
-                    body = line[len("data:"):].strip()
+                    body = line[len("data:") :].strip()
                     if not body or body == "[DONE]":
                         continue
                     chunk = _json.loads(body)
                     chunks += 1
                     if chunk.get("model"):
-                        model = chunk["model"]
+                        yield {"kind": "model", "model": chunk["model"]}
                     if chunk.get("usage"):
-                        usage = chunk["usage"]
+                        yield {"kind": "usage", "usage": chunk["usage"]}
                     for ch in chunk.get("choices", []):
                         delta = ch.get("delta") or {}
                         if delta.get("content"):
-                            content_parts.append(delta["content"])
-                        # vLLM 0.27 renamed the delta field `reasoning_content`
-                        # → `reasoning` (openai/chat_completion/protocol.py);
-                        # reading only the old name dropped EVERY streamed
-                        # thinking trace (reasoning_length=0 on all 98
-                        # completions of 2026-09-05 08:17–16:47) and made a
-                        # think-to-EOS compaction indistinguishable from an
-                        # empty one (#BUF.00000001.COMPACTFAIL x2).
-                        r = delta.get("reasoning_content") or delta.get("reasoning")
-                        if r:
-                            reasoning_parts.append(r)
+                            produced += len(delta["content"])
+                            yield {"kind": "text", "text": delta["content"]}
+                        # vLLM 0.27 renamed `reasoning_content` → `reasoning`.
+                        reason = delta.get("reasoning_content") or delta.get("reasoning")
+                        if reason:
+                            produced += len(reason)
+                            yield {"kind": "reasoning", "text": reason}
                         if delta.get("tool_calls"):
-                            self._merge_stream_tool_calls(
-                                tool_calls_acc, delta["tool_calls"]
-                            )
+                            yield {"kind": "tool", "deltas": delta["tool_calls"]}
                         if ch.get("finish_reason"):
-                            finish_reason = ch["finish_reason"]
+                            yield {"kind": "finish", "reason": ch["finish_reason"]}
         except httpx.ReadTimeout as e:
-            produced = sum(map(len, content_parts)) + sum(map(len, reasoning_parts))
             raise RuntimeError(
                 f"Generation STALLED: no tokens for {stall_s:.0f}s "
                 f"(after {chunks} chunks, {produced} chars).\n"
@@ -1413,6 +1404,37 @@ class VLLMController:
                 "  Try: /health fix endpoints"
             ) from e
 
+    async def _stream_chat_completion(
+        self, port: int, payload: dict[str, Any], stall_s: float
+    ) -> dict[str, Any]:
+        """Stream a chat completion, supervising PROGRESS instead of wall clock.
+
+        On a streaming response the httpx `read` timeout applies to each
+        chunk read, so it acts as a token-stall detector: generation may run
+        arbitrarily long while tokens keep arriving. Returns a dict shaped
+        like the non-streaming response (choices/message/usage) so the
+        existing parse is shared. Raises on stall — never a silent empty.
+        """
+        content_parts: list[str] = []
+        reasoning_parts: list[str] = []
+        tool_calls_acc: list[dict[str, Any]] = []
+        finish_reason = ""
+        usage: dict[str, Any] = {}
+        model = str(payload.get("model") or "")
+        async for ev in self._iter_chat_events(port, payload, stall_s):
+            kind = ev["kind"]
+            if kind == "text":
+                content_parts.append(ev["text"])
+            elif kind == "reasoning":
+                reasoning_parts.append(ev["text"])
+            elif kind == "tool":
+                self._merge_stream_tool_calls(tool_calls_acc, ev["deltas"])
+            elif kind == "finish":
+                finish_reason = ev["reason"]
+            elif kind == "usage":
+                usage = ev["usage"]
+            elif kind == "model":
+                model = ev["model"]
         message: dict[str, Any] = {
             "content": "".join(content_parts),
             "reasoning_content": "".join(reasoning_parts),
@@ -1425,20 +1447,18 @@ class VLLMController:
             "choices": [{"message": message, "finish_reason": finish_reason}],
         }
 
-    async def complete(self, request: VLLMRequest) -> VLLMResponse:
-        """Complete a request through vLLM.
+    def _open_chat(self, request: VLLMRequest):
+        """Resolve the private vLLM process and the chat payload.
 
-        Args:
-            request: The completion request
-
-        Returns:
-            VLLMResponse with generated content
+        Returns ``(error, None, None, 0)`` or ``(None, port, payload, stall_s)``.
+        The URL stays inside this controller.
         """
         if not self._client:
-            return VLLMResponse(
-                content="",
-                model=request.model,
-                error="Controller not started",
+            return (
+                VLLMResponse(content="", model=request.model, error="Controller not started"),
+                None,
+                None,
+                0.0,
             )
 
         # Debug logging for process lookup
@@ -1475,10 +1495,11 @@ class VLLMController:
                 f"Guru: #VLLM.00000003.NOENDPOINT"
             )
             logger.error(error_msg)
-            return VLLMResponse(
-                content="",
-                model=request.model,
-                error=error_msg,
+            return (
+                VLLMResponse(content="", model=request.model, error=error_msg),
+                None,
+                None,
+                0.0,
             )
 
         # tools[] on an endpoint launched without --enable-auto-tool-choice is
@@ -1493,9 +1514,13 @@ class VLLMController:
                 "  Guru: #VLLM.00000004.NOTOOLCALL"
             )
             logger.error(error_msg)
-            return VLLMResponse(content="", model=request.model, error=error_msg)
+            return (
+                VLLMResponse(content="", model=request.model, error=error_msg),
+                None,
+                None,
+                0.0,
+            )
 
-        # Build OpenAI-compatible request
         payload: dict[str, Any] = {
             "model": request.model,
             "messages": request.messages,
@@ -1510,22 +1535,43 @@ class VLLMController:
         if request.extra_body:
             payload.update(request.extra_body)
 
+        import os
+
+        # PROGRESS DOCTRINE: supervise token ARRIVAL, not wall clock.
+        stall_s = float(os.environ.get("GAIUS_INFERENCE_STALL_S", "120"))
+        payload["stream"] = True
+        payload["stream_options"] = {"include_usage": True}
+        return None, proc.port, payload, stall_s
+
+    async def iter_pieces(self, request: VLLMRequest, cancel: Any | None = None):
+        """Yield text and reasoning pieces from the private vLLM stream.
+
+        The first yield is ``{"kind": "error", ...}`` when the endpoint is
+        not ready. Otherwise pieces match ``_iter_chat_events``.
+        """
+        error, port, payload, stall_s = self._open_chat(request)
+        if error is not None:
+            yield {"kind": "error", "error": error.error or "endpoint not ready", "model": error.model}
+            return
+        async for ev in self._iter_chat_events(port, payload, stall_s, cancel):
+            yield ev
+
+    async def complete(self, request: VLLMRequest) -> VLLMResponse:
+        """Complete a request through vLLM.
+
+        Args:
+            request: The completion request
+
+        Returns:
+            VLLMResponse with generated content
+        """
+        error, port, payload, stall_s = self._open_chat(request)
+        if error is not None:
+            return error
         start_time = datetime.now()
 
         try:
-            import os
-
-            # PROGRESS DOCTRINE: supervise token ARRIVAL, not wall clock.
-            # The completion is streamed, so the httpx `read` timeout applies
-            # per chunk and becomes a stall threshold ("no token for N
-            # seconds") — a slow-but-progressing generation is never killed.
-            # (Naive 30s wall-clock deadlines silently zeroed 16 days of
-            # cognition cycles, 2026-08-15..31.)
-            stall_s = float(os.environ.get("GAIUS_INFERENCE_STALL_S", "120"))
-            payload["stream"] = True
-            payload["stream_options"] = {"include_usage": True}
-
-            data = await self._stream_chat_completion(proc.port, payload, stall_s)
+            data = await self._stream_chat_completion(port, payload, stall_s)
             latency_ms = int((datetime.now() - start_time).total_seconds() * 1000)
 
             # Debug log raw response structure

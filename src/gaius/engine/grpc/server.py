@@ -253,10 +253,18 @@ class GrpcServer:
             options=options,
         )
 
-        # Register OIP inference servicer
+        # KServe name stays until in-process callers move. Signals must not call it.
         inference_servicer = InferenceServicer(self._services)
         add_GRPCInferenceServiceServicer_to_server(inference_servicer, self._server)
-        logger.debug("Registered GRPCInferenceService (KServe OIP)")
+        logger.debug("Registered GRPCInferenceService (in-process KServe name)")
+
+        from .servicers.zndx_inference_servicer import ZndxInferenceServicer
+        from gaius.engine.generated.zndx.inference.v1 import inference_pb2_grpc as zinf_grpc
+
+        zinf_grpc.add_InferenceServicer_to_server(
+            ZndxInferenceServicer(self._services), self._server
+        )
+        logger.debug("Registered zndx.inference.v1.Inference (signals-protocol face)")
 
         # Register Gaius servicer
         gaius_servicer = GaiusServicer(self._services)
@@ -295,6 +303,7 @@ class GrpcServer:
 
             service_names = (
                 "inference.GRPCInferenceService",
+                "zndx.inference.v1.Inference",
                 "gaius.engine.GaiusService",
                 "zndx.engine.v1.Engine",
                 "zndx.supervision.v1.EngineSupervision",
