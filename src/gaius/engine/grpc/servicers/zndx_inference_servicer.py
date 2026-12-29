@@ -10,12 +10,14 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+from datetime import datetime, timezone
 from typing import Any
 
 import grpc
 from grpc import aio
 
 from gaius.engine.capabilities import operating_profile
+from gaius.engine.inference_trace import record_generation, traceparent_of
 from gaius.engine.generated.zndx.inference.v1 import inference_pb2 as ipb
 from gaius.engine.generated.zndx.inference.v1 import inference_pb2_grpc as ipb_grpc
 
@@ -62,6 +64,18 @@ def _parameter(request, name: str, default: str = "") -> str:
     value = params[name]
     text = getattr(value, "string_param", "") or ""
     return text or default
+
+
+def _request_io(request) -> tuple[str, int, str]:
+    """Prompt text and the clip size. The clip bytes are not returned."""
+    prompt = ""
+    video_bytes = 0
+    for tensor in getattr(request, "inputs", []) or []:
+        if tensor.name == "video":
+            video_bytes = len(_tensor_bytes(tensor))
+        elif tensor.name == "prompt":
+            prompt = _tensor_bytes(tensor).decode("utf-8", "replace")
+    return prompt, video_bytes, _parameter(request, "content_type", "")
 
 
 def messages_for_infer(request) -> list[dict[str, Any]]:
@@ -215,7 +229,7 @@ class ZndxInferenceServicer(ipb_grpc.InferenceServicer):
                 f"capability {name or '?'} is not ready",
             )
         last = None
-        async for frame in self._generate(request, cancel=None):
+        async for frame in self._generate(request, cancel=None, parent=traceparent_of(context)):
             last = frame
         return last
 
@@ -241,7 +255,9 @@ class ZndxInferenceServicer(ipb_grpc.InferenceServicer):
                 )
                 return
             try:
-                async for frame in self._generate(request, cancel=None):
+                async for frame in self._generate(
+                    request, cancel=None, parent=traceparent_of(context)
+                ):
                     yield frame
             except _Precondition as exc:
                 await context.abort(
@@ -249,120 +265,170 @@ class ZndxInferenceServicer(ipb_grpc.InferenceServicer):
                     f"capability {exc.capability} is not ready",
                 )
 
-    async def _generate(self, request, cancel):
+    async def _generate(self, request, cancel, parent: str = ""):
+        started = datetime.now(timezone.utc)
         name = (request.model_name or "").strip()
-        found = hosted_capability(self._services, name)
-        if found is None or not _healthy(found[1]):
+        prompt, video_bytes, video_mime = _request_io(request)
+        model = ""
+        finish = ""
+        answer = ""
+        trace = ""
+        usage: dict = {}
+        vllm_started: datetime | None = None
+        vllm_ended: datetime | None = None
+        status = "OK"
+        status_message = ""
+        max_tokens = (
+            int(request.parameters["max_tokens"].int64_param)
+            if "max_tokens" in request.parameters
+            else 256
+        )
+        invocation: dict[str, Any] = {"max_tokens": max_tokens}
+        try:
+            found = hosted_capability(self._services, name)
+            if found is None or not _healthy(found[1]):
+                status, status_message = "ERROR", "not ready"
+                yield _frame(
+                    capability=name or "?",
+                    request_id=request.id,
+                    tensor="progress",
+                    text=json.dumps({"phase": "refused", "detail": name or "?"}),
+                    finish="stop",
+                )
+                raise _Precondition(name or "?")
+            alias, ep = found
+            profile = operating_profile(name)
+            model = str(ep.get("model") or "")
+            invocation["temperature"] = 0.2
+            if profile is not None:
+                invocation["reasoning_effort"] = profile.reasoning_effort
+                invocation["enable_thinking"] = bool(profile.thinking)
             yield _frame(
-                capability=name or "?",
+                capability=name,
                 request_id=request.id,
                 tensor="progress",
-                text=json.dumps({"phase": "refused", "detail": name or "?"}),
-                finish="stop",
-            )
-            raise _Precondition(name or "?")
-        alias, ep = found
-        profile = operating_profile(name)
-        yield _frame(
-            capability=name,
-            request_id=request.id,
-            tensor="progress",
-            text=json.dumps({"phase": "generating", "detail": name}),
-            model=str(ep.get("model") or ""),
-        )
-        vllm = getattr(getattr(self._services, "backend_router", None), "vllm", None)
-        if vllm is None or not hasattr(vllm, "iter_pieces"):
-            yield _frame(
-                capability=name,
-                request_id=request.id,
-                tensor="completion",
-                text="",
-                model=str(ep.get("model") or ""),
-                finish="stop",
-            )
-            return
-        from gaius.engine.backends.vllm_controller import VLLMRequest
-
-        req = VLLMRequest(
-            messages=messages_for_infer(request),
-            agent_alias=alias,
-            model=str(ep.get("model") or ""),
-            temperature=0.2,
-            max_tokens=int(request.parameters["max_tokens"].int64_param) if "max_tokens" in request.parameters else 256,
-            enable_thinking=bool(profile and profile.thinking),
-            reasoning_effort=(profile.reasoning_effort if profile else "xhigh"),
-            preserve_thinking=bool(profile and profile.thinking),
-        )
-        content: list[str] = []
-        reasoning: list[str] = []
-        model = str(ep.get("model") or "")
-        finish = ""
-        usage: dict = {}
-        try:
-            async for ev in vllm.iter_pieces(req, cancel):
-                if cancel is not None and cancel.is_set():
-                    finish = "cancelled"
-                    break
-                kind = ev.get("kind")
-                if kind == "error":
-                    raise _Precondition(name)
-                if kind == "text":
-                    content.append(ev["text"])
-                    yield _frame(
-                        capability=name,
-                        request_id=request.id,
-                        tensor="text_delta",
-                        text=ev["text"],
-                        model=model,
-                    )
-                elif kind == "reasoning":
-                    reasoning.append(ev["text"])
-                    yield _frame(
-                        capability=name,
-                        request_id=request.id,
-                        tensor="reasoning_delta",
-                        text=ev["text"],
-                        model=model,
-                    )
-                elif kind == "model":
-                    model = ev.get("model") or model
-                elif kind == "usage":
-                    usage = ev.get("usage") or {}
-                elif kind == "finish":
-                    finish = ev.get("reason") or finish
-        except _Precondition:
-            raise
-        except Exception as exc:
-            await_context = getattr(request, "id", "")
-            del await_context
-            yield _frame(
-                capability=name,
-                request_id=request.id,
-                tensor="completion",
-                text="".join(content),
+                text=json.dumps({"phase": "generating", "detail": name}),
                 model=model,
-                finish="stop",
             )
-            raise exc
-        if cancel is not None and cancel.is_set() and finish != "cancelled":
-            finish = "cancelled"
-        answer = "".join(content)
-        trace = "".join(reasoning)
-        final = ipb.ModelInferResponse(model_name=name, id=request.id)
-        if answer:
-            _bytes_tensor(final, "completion", answer)
-        if trace:
-            _bytes_tensor(final, "reasoning_content", trace)
-        if not answer and not trace:
-            _bytes_tensor(final, "completion", "")
-        final.parameters["capability"].string_param = name
-        final.parameters["model"].string_param = model
-        final.parameters["finish_reason"].string_param = _finish(finish, tools=False)
-        if usage.get("prompt_tokens"):
-            final.parameters["prompt_tokens"].int64_param = int(usage["prompt_tokens"])
-        if usage.get("completion_tokens"):
-            final.parameters["tokens_used"].int64_param = int(usage["completion_tokens"])
-        yield final
+            vllm = getattr(getattr(self._services, "backend_router", None), "vllm", None)
+            if vllm is None or not hasattr(vllm, "iter_pieces"):
+                finish = "stop"
+                yield _frame(
+                    capability=name,
+                    request_id=request.id,
+                    tensor="completion",
+                    text="",
+                    model=model,
+                    finish="stop",
+                )
+                return
+            from gaius.engine.backends.vllm_controller import VLLMRequest
+
+            req = VLLMRequest(
+                messages=messages_for_infer(request),
+                agent_alias=alias,
+                model=model,
+                temperature=0.2,
+                max_tokens=max_tokens,
+                enable_thinking=bool(profile and profile.thinking),
+                reasoning_effort=(profile.reasoning_effort if profile else "xhigh"),
+                preserve_thinking=bool(profile and profile.thinking),
+            )
+            content: list[str] = []
+            reasoning: list[str] = []
+            vllm_started = datetime.now(timezone.utc)
+            try:
+                async for ev in vllm.iter_pieces(req, cancel):
+                    if cancel is not None and cancel.is_set():
+                        finish = "cancelled"
+                        break
+                    kind = ev.get("kind")
+                    if kind == "error":
+                        raise _Precondition(name)
+                    if kind == "text":
+                        content.append(ev["text"])
+                        yield _frame(
+                            capability=name,
+                            request_id=request.id,
+                            tensor="text_delta",
+                            text=ev["text"],
+                            model=model,
+                        )
+                    elif kind == "reasoning":
+                        reasoning.append(ev["text"])
+                        yield _frame(
+                            capability=name,
+                            request_id=request.id,
+                            tensor="reasoning_delta",
+                            text=ev["text"],
+                            model=model,
+                        )
+                    elif kind == "model":
+                        model = ev.get("model") or model
+                    elif kind == "usage":
+                        usage = ev.get("usage") or {}
+                    elif kind == "finish":
+                        finish = ev.get("reason") or finish
+            except _Precondition:
+                raise
+            except Exception:
+                answer = "".join(content)
+                yield _frame(
+                    capability=name,
+                    request_id=request.id,
+                    tensor="completion",
+                    text=answer,
+                    model=model,
+                    finish="stop",
+                )
+                raise
+            finally:
+                vllm_ended = datetime.now(timezone.utc)
+            if cancel is not None and cancel.is_set() and finish != "cancelled":
+                finish = "cancelled"
+            answer = "".join(content)
+            trace = "".join(reasoning)
+            final = ipb.ModelInferResponse(model_name=name, id=request.id)
+            if answer:
+                _bytes_tensor(final, "completion", answer)
+            if trace:
+                _bytes_tensor(final, "reasoning_content", trace)
+            if not answer and not trace:
+                _bytes_tensor(final, "completion", "")
+            final.parameters["capability"].string_param = name
+            final.parameters["model"].string_param = model
+            final.parameters["finish_reason"].string_param = _finish(finish, tools=False)
+            if usage.get("prompt_tokens"):
+                final.parameters["prompt_tokens"].int64_param = int(usage["prompt_tokens"])
+            if usage.get("completion_tokens"):
+                final.parameters["tokens_used"].int64_param = int(usage["completion_tokens"])
+            yield final
+        except Exception as exc:
+            if status == "OK":
+                status = "ERROR"
+                status_message = type(exc).__name__
+            raise
+        finally:
+            record_generation(
+                parent_header=parent,
+                capability=name,
+                model=model,
+                prompt=prompt,
+                video_bytes=video_bytes,
+                video_mime=video_mime,
+                completion=answer,
+                reasoning=trace,
+                finish=finish,
+                prompt_tokens=int(usage.get("prompt_tokens") or 0),
+                completion_tokens=int(usage.get("completion_tokens") or 0),
+                invocation=invocation,
+                started=started,
+                vllm_started=vllm_started,
+                vllm_ended=vllm_ended,
+                ended=datetime.now(timezone.utc),
+                status=status,
+                status_message=status_message,
+            )
 
 
 class _Precondition(Exception):
