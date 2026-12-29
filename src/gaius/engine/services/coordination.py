@@ -280,9 +280,18 @@ def dict_to_proto(d: dict[str, Any]) -> Any:
 
 
 # ── pure view logic ──────────────────────────────────────────────────────────
+# Cards left beside a 4-GPU thinking process on 0–3. One embedder each.
+LEFTOVER_EMBED_GPUS = (5, 4)
+
+
 @dataclass(frozen=True)
 class ModelOrder:
-    """One Signals-mediated swap: stop these endpoints, start ``start``."""
+    """One Signals-mediated model change.
+
+    A vision swap stops ``stop`` and starts one tensor-parallel endpoint.
+    An embed deploy leaves ``stop`` empty, keeps a held endpoint, and
+    starts one process per card in ``gpus``.
+    """
 
     activity_id: str
     stop: tuple[str, ...]
@@ -290,6 +299,8 @@ class ModelOrder:
     model: str
     precision: str
     tensor_parallel: int
+    replicas: int = 1
+    gpus: tuple[int, ...] = ()
 
 
 def model_orders(view: dict[str, dict[str, Any]], project: str = PROJECT) -> list[ModelOrder]:
@@ -316,6 +327,25 @@ def model_orders(view: dict[str, dict[str, Any]], project: str = PROJECT) -> lis
             if key.startswith(endpoint) and val == POSTURE_DEPLOY and key[len(endpoint):]
         ]
         if not deploys:
+            continue
+        if "embed" in deploys:
+            try:
+                replicas = int(postures.get(f"{prefix}embed.replicas", "1"))
+            except ValueError:
+                replicas = 1
+            replicas = max(1, min(replicas, len(LEFTOVER_EMBED_GPUS)))
+            out.append(
+                ModelOrder(
+                    activity_id=str(aid),
+                    stop=tuple(alias for alias in yields if alias != "thinking"),
+                    start="embed",
+                    model=postures.get(f"{prefix}embed.model", "").strip(),
+                    precision="",
+                    tensor_parallel=1,
+                    replicas=replicas,
+                    gpus=LEFTOVER_EMBED_GPUS[:replicas],
+                )
+            )
             continue
         precision = postures.get(f"{prefix}vision.precision", "bf16").strip().lower()
         if precision in {"nvfp4", "fp4"}:

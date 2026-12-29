@@ -99,6 +99,32 @@ def test_apply_model_order_starts_by_alias_and_gpu_ids() -> None:
     assert host._evicted_endpoints == {"thinking"}
 
 
+def test_embed_deploy_keeps_thinking_and_uses_leftover_cards() -> None:
+    view = {
+        "act-embed": {
+            "state": "running",
+            "postures": {
+                "gaius.endpoint.thinking": "hold-uptime",
+                "gaius.endpoint.embed": "deploy",
+                "gaius.embed.model": "mistralai/Mistral-Multimodal-Embed-1B",
+                "gaius.embed.replicas": "2",
+            },
+        }
+    }
+    assert model_orders(view) == [
+        ModelOrder(
+            activity_id="act-embed",
+            stop=(),
+            start="embed",
+            model="mistralai/Mistral-Multimodal-Embed-1B",
+            precision="",
+            tensor_parallel=1,
+            replicas=2,
+            gpus=(5, 4),
+        )
+    ]
+
+
 def test_hold_uptime_is_not_a_deploy() -> None:
     view = {
         "act-1": {

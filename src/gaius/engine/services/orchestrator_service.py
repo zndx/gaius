@@ -689,6 +689,10 @@ class OrchestratorService:
         start = str(getattr(order, "start", "") or "")
         if not start:
             return
+        gpus = tuple(getattr(order, "gpus", ()) or ())
+        if gpus and str(getattr(order, "start", "") or "") == "embed":
+            await self._apply_embed_order(order)
+            return
         tp = int(getattr(order, "tensor_parallel", 0) or 0)
         gpu_ids = list(range(tp)) if tp in (2, 4) else None
         # start_endpoint loads the agent from config itself. The activity's
@@ -714,7 +718,43 @@ class OrchestratorService:
         if cfg.endpoint is not None:
             cfg.endpoint.tensor_parallel = tensor_parallel
 
+    async def _apply_embed_order(self, order: Any) -> None:
+        """One embedder per leftover card. Thinking is not stopped."""
+        model = str(getattr(order, "model", "") or "")
+        for gpu in tuple(getattr(order, "gpus", ()) or ()):
+            alias = f"embed-{int(gpu)}"
+            self._ensure_embed_agent(alias, model, port=8100 + int(gpu))
+            try:
+                await self.start_endpoint(alias, gpu_ids=[int(gpu)])
+            except Exception:
+                logger.exception("start %s on GPU %s failed", alias, gpu)
+
+    def _ensure_embed_agent(self, alias: str, model: str, port: int) -> None:
+        if self.config is None or not model:
+            return
+        from ..config import AgentConfig, EndpointConfig, ResourceRequirements
+
+        self.config.agents[alias] = AgentConfig(
+            name=alias,
+            alias=alias,
+            description="activity embedder",
+            model=model,
+            backend="vllm",
+            resources=ResourceRequirements(gpus=1, vram_gb=8, context_length=8192),
+            endpoint=EndpointConfig(port=port, tensor_parallel=1, task="embed"),
+            capabilities=["embed"],
+        )
+
     async def _restore_model_order(self, order: Any) -> None:
+        gpus = tuple(getattr(order, "gpus", ()) or ())
+        if gpus and str(getattr(order, "start", "") or "") == "embed":
+            for gpu in gpus:
+                alias = f"embed-{int(gpu)}"
+                try:
+                    await self.stop_endpoint(alias)
+                except Exception:
+                    logger.exception("stop %s after embed activity failed", alias)
+            return
         start = str(getattr(order, "start", "") or "")
         if start:
             try:
