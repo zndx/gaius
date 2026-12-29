@@ -641,6 +641,29 @@ class OrchestratorService:
             if wp is not None:
                 wp.settle(f"ceded {alias} to {kind or 'activity'} {activity_id}")
 
+    def converge_deployment(self, plan: tuple) -> None:
+        """Match the processes to the deployment the running activities require."""
+        required = frozenset(slot.kind for slot in plan if slot.kind in {"moshi", "decisions"})
+        self.release_surplus(required)
+        for slot in plan:
+            if slot.kind != "decisions":
+                continue
+            self._schedule_model_order(self._ensure_decision_slot(slot))
+
+    async def _ensure_decision_slot(self, slot: Any) -> None:
+        alias = str(slot.alias)
+        proc = self._d3.get_process(alias)
+        from gaius.engine.backends.vllm_controller import ProcessStatus
+
+        if proc is not None and proc.status in (ProcessStatus.HEALTHY, ProcessStatus.STARTING):
+            return
+        gpu = int(slot.gpus[0])
+        await asyncio.to_thread(self._reclaim_declarative_card, gpu)
+        try:
+            await self.start_endpoint(alias, gpu_ids=[gpu])
+        except Exception:
+            logger.exception("start %s on GPU %s failed", alias, gpu)
+
     def release_surplus(self, required: frozenset[str]) -> None:
         """Drop models whose Signals activity has ended.
 

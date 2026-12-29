@@ -363,6 +363,109 @@ def embed_card_decision(gpu: int, occupants: list[Any]) -> str:
     return "reclaim"
 
 
+THINKING_GPUS = (0, 1, 2, 3)
+THINKING_MODEL = "Qwen/Qwen3.8-27B"
+DECISIONS_MODEL = "vllm-sr/d3-flash"
+DECISION_ALIASES = ("d3-flash-0", "d3-flash-1")
+
+
+@dataclass(frozen=True)
+class DeployedModel:
+    """One process the active workloads require."""
+
+    alias: str
+    model: str
+    gpus: tuple[int, ...]
+    kind: str
+    activity_id: str = ""
+
+
+def _running(view: dict[str, dict[str, Any]]) -> list[tuple[str, dict[str, Any]]]:
+    return [
+        (str(aid), activity)
+        for aid, activity in view.items()
+        if activity.get("state") == "running"
+    ]
+
+
+def resolve_deployment(view: dict[str, dict[str, Any]]) -> tuple[DeployedModel, ...]:
+    """The models that should be loaded, read off the running activities.
+
+    Thinking occupies GPUs 0–3 unless a vision activity yields it. An
+    interactive session keeps the first leftover card (GPU 5) for moshi.
+    Embed and decisions then share whatever leftover cards remain, the
+    newer activity choosing first. Neither takes the session's card.
+    """
+    vision: tuple[str, int, str, int] | None = None
+    embed: tuple[str, int, int, str] | None = None
+    decisions: tuple[str, int] | None = None
+    session = False
+    for aid, activity in _running(view):
+        postures = {str(k): str(v) for k, v in (activity.get("postures") or {}).items()}
+        kind = str(activity.get("kind") or "")
+        declared = int(activity.get("declared_ns") or 0)
+        if kind == "interactive_session" or AGENT_RTC_LEAF in _claim_leaves(activity):
+            session = True
+        if kind in DECISIONS_KINDS or postures.get("gaius.endpoint.decisions") == POSTURE_DEPLOY:
+            if decisions is None or declared >= decisions[1]:
+                decisions = (aid, declared)
+        if postures.get("gaius.endpoint.embed") == POSTURE_DEPLOY:
+            try:
+                replicas = int(postures.get("gaius.embed.replicas", "1"))
+            except ValueError:
+                replicas = 1
+            replicas = max(1, min(replicas, len(LEFTOVER_EMBED_GPUS)))
+            if embed is None or declared >= embed[1]:
+                embed = (aid, declared, replicas, postures.get("gaius.embed.model", "").strip())
+        if (
+            postures.get("gaius.endpoint.thinking") == POSTURE_YIELD
+            and postures.get("gaius.endpoint.vision") == POSTURE_DEPLOY
+        ):
+            precision = postures.get("gaius.vision.precision", "bf16").strip().lower()
+            if precision in {"nvfp4", "fp4"}:
+                continue
+            try:
+                tp = int(postures.get("gaius.vision.tensor_parallel", "4"))
+            except ValueError:
+                tp = 4
+            if tp not in (2, 4):
+                tp = 4
+            if vision is None or declared >= vision[1]:
+                vision = (aid, declared, postures.get("gaius.vision.model", "").strip(), tp)
+
+    slots: list[DeployedModel] = []
+    if vision is not None:
+        aid, _declared, model, tp = vision
+        slots.append(DeployedModel("vision", model, tuple(range(tp)), "vision", aid))
+    else:
+        slots.append(DeployedModel("thinking", THINKING_MODEL, THINKING_GPUS, "thinking"))
+
+    free = list(LEFTOVER_EMBED_GPUS)
+    if session:
+        gpu = free.pop(0)
+        slots.append(DeployedModel("moshi", "moshi", (gpu,), "moshi"))
+
+    claimants: list[tuple[str, int]] = []
+    if embed is not None:
+        claimants.append(("embed", embed[1]))
+    if decisions is not None:
+        claimants.append(("decisions", decisions[1]))
+    for kind, _declared in sorted(claimants, key=lambda item: item[1], reverse=True):
+        if kind == "embed" and embed is not None and free:
+            aid, _declared, replicas, model = embed
+            take = free[:replicas]
+            del free[: len(take)]
+            for gpu in take:
+                slots.append(DeployedModel(f"embed-{gpu}", model, (gpu,), "embed", aid))
+        elif kind == "decisions" and decisions is not None and free:
+            aid = decisions[0]
+            take = free[: len(DECISION_ALIASES)]
+            del free[: len(take)]
+            for alias, gpu in zip(DECISION_ALIASES, take):
+                slots.append(DeployedModel(alias, DECISIONS_MODEL, (gpu,), "decisions", aid))
+    return tuple(slots)
+
+
 def _claim_leaves(activity: dict[str, Any]) -> set[str]:
     leaves: set[str] = set()
     for claim in activity.get("claims") or []:
@@ -372,25 +475,9 @@ def _claim_leaves(activity: dict[str, Any]) -> set[str]:
 
 
 def deployment_required(view: dict[str, dict[str, Any]]) -> frozenset[str]:
-    """What a RUNNING Signals activity still requires on this box.
-
-    The watch stream is the Airflow picture: each in-force run is an
-    activity. ``moshi`` stays only for an ``interactive_session`` (or an
-    ``agent-rtc`` claim). ``decisions`` stays only for a ``decisions`` or
-    ``systemone`` activity. Thinking is the baseline and is not in this set.
-    """
-    need: set[str] = set()
-    for activity in view.values():
-        if activity.get("state") != "running":
-            continue
-        kind = str(activity.get("kind") or "")
-        leaves = _claim_leaves(activity)
-        postures = {str(k): str(v) for k, v in (activity.get("postures") or {}).items()}
-        if kind == "interactive_session" or AGENT_RTC_LEAF in leaves:
-            need.add("moshi")
-        if kind in DECISIONS_KINDS or postures.get("gaius.endpoint.decisions") == POSTURE_DEPLOY:
-            need.add("decisions")
-    return frozenset(need)
+    """``moshi`` and ``decisions`` when ``resolve_deployment`` still places them."""
+    kinds = {slot.kind for slot in resolve_deployment(view)}
+    return frozenset(kind for kind in ("moshi", "decisions") if kind in kinds)
 
 
 def embed_order_ready(order: ModelOrder, endpoints: dict[str, Any]) -> bool:
@@ -433,11 +520,13 @@ def model_orders(view: dict[str, dict[str, Any]], project: str = PROJECT) -> lis
         if not deploys:
             continue
         if "embed" in deploys:
-            try:
-                replicas = int(postures.get(f"{prefix}embed.replicas", "1"))
-            except ValueError:
-                replicas = 1
-            replicas = max(1, min(replicas, len(LEFTOVER_EMBED_GPUS)))
+            gpus = tuple(
+                slot.gpus[0]
+                for slot in resolve_deployment(view)
+                if slot.kind == "embed" and slot.activity_id == str(aid)
+            )
+            if not gpus:
+                continue
             out.append(
                 ModelOrder(
                     activity_id=str(aid),
@@ -446,8 +535,8 @@ def model_orders(view: dict[str, dict[str, Any]], project: str = PROJECT) -> lis
                     model=postures.get(f"{prefix}embed.model", "").strip(),
                     precision="",
                     tensor_parallel=1,
-                    replicas=replicas,
-                    gpus=LEFTOVER_EMBED_GPUS[:replicas],
+                    replicas=len(gpus),
+                    gpus=gpus,
                 )
             )
             continue
@@ -1049,7 +1138,7 @@ class CoordinationWatcher:
         for a, transition in transitions:
             self._publish(a, transition, by_activity.get(str(a.get("activity_id") or ""), []), at_ns)
         self._reconcile_models()
-        self._release_surplus()
+        self._converge_deployment()
 
     def _reconcile_models(self) -> None:
         """Apply or undo a vision deploy carried on a RUNNING activity."""
@@ -1079,8 +1168,20 @@ class CoordinationWatcher:
                 applied.pop(aid, None)
         self._model_orders = applied
 
+    def _converge_deployment(self) -> None:
+        """Drive the orchestrator from the deployment the activities resolve to."""
+        plan = resolve_deployment(self.view.activities)
+        fn = getattr(self.orchestrator, "converge_deployment", None)
+        if not callable(fn):
+            self._release_surplus()
+            return
+        try:
+            fn(plan)
+        except Exception:  # noqa: BLE001 — a converge miss must not kill the watcher
+            logger.exception("coordination: converge_deployment failed")
+
     def _release_surplus(self) -> None:
-        """Stop moshi and decisions replicas no RUNNING activity still requires."""
+        """Stop moshi and decisions replicas the resolved deployment omits."""
         fn = getattr(self.orchestrator, "release_surplus", None)
         if not callable(fn):
             return
