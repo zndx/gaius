@@ -2,7 +2,8 @@
 
 from types import SimpleNamespace
 
-from gaius.engine.grpc.servicers.zndx_inference_servicer import hosted_capability
+from gaius.engine.generated.zndx.inference.v1 import inference_pb2
+from gaius.engine.grpc.servicers.zndx_inference_servicer import hosted_capability, messages_for_infer
 
 
 def test_instruct_is_ready_only_on_the_endpoint_that_lists_it():
@@ -36,3 +37,31 @@ def test_a_starting_endpoint_is_not_the_hosted_ready_one():
     alias, ep = hosted_capability(services, "thinking")
     assert alias == "thinking"
     assert ep["status"] == "starting"
+
+
+def test_a_video_tensor_becomes_a_data_url_beside_the_prompt():
+    request = inference_pb2.ModelInferRequest(model_name="thinking")
+    prompt = request.inputs.add()
+    prompt.name = "prompt"
+    prompt.datatype = "BYTES"
+    prompt.contents.bytes_contents.append(b"what happens?")
+    video = request.inputs.add()
+    video.name = "video"
+    video.datatype = "BYTES"
+    video.contents.bytes_contents.append(b"\x00\x01clip")
+    request.parameters["content_type"].string_param = "video/mp4"
+    messages = messages_for_infer(request)
+    assert messages[0]["role"] == "user"
+    parts = messages[0]["content"]
+    assert parts[0]["type"] == "video_url"
+    assert parts[0]["video_url"]["url"].startswith("data:video/mp4;base64,")
+    assert parts[1] == {"type": "text", "text": "what happens?"}
+
+
+def test_a_text_request_stays_a_string_message():
+    request = inference_pb2.ModelInferRequest(model_name="thinking")
+    prompt = request.inputs.add()
+    prompt.name = "prompt"
+    prompt.contents.bytes_contents.append(b"hello")
+    messages = messages_for_infer(request)
+    assert messages == [{"role": "user", "content": "hello"}]

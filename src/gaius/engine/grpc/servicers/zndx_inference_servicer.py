@@ -8,6 +8,7 @@ URL. The KServe registration stays until in-process callers move.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 from typing import Any
 
@@ -44,6 +45,59 @@ def hosted_capability(services: Any, name: str) -> tuple[str, dict[str, Any]] | 
         if raw == alias or raw in caps:
             return alias, ep
     return None
+
+
+def _tensor_bytes(tensor) -> bytes:
+    contents = getattr(tensor, "contents", None)
+    blobs = getattr(contents, "bytes_contents", None) if contents is not None else None
+    if blobs:
+        return bytes(blobs[0])
+    return b""
+
+
+def _parameter(request, name: str, default: str = "") -> str:
+    params = getattr(request, "parameters", None)
+    if not params or name not in params:
+        return default
+    value = params[name]
+    text = getattr(value, "string_param", "") or ""
+    return text or default
+
+
+def messages_for_infer(request) -> list[dict[str, Any]]:
+    """OpenAI chat messages for one OIP request.
+
+    A ``video`` BYTES input is the clip for the thinking model. It is sent as
+    a ``video_url`` data URL next to the prompt. A request with no clip stays
+    a plain text user message.
+    """
+    prompt = ""
+    system = ""
+    video = b""
+    for tensor in getattr(request, "inputs", []) or []:
+        if tensor.name == "video":
+            video = _tensor_bytes(tensor)
+            continue
+        text = _tensor_bytes(tensor).decode("utf-8", errors="replace")
+        if tensor.name == "prompt":
+            prompt = text
+        elif tensor.name == "system_prompt":
+            system = text
+    messages: list[dict[str, Any]] = []
+    if system:
+        messages.append({"role": "system", "content": system})
+    if video:
+        mime = _parameter(request, "content_type", "video/mp4") or "video/mp4"
+        encoded = base64.b64encode(video).decode("ascii")
+        parts: list[dict[str, Any]] = [
+            {"type": "video_url", "video_url": {"url": f"data:{mime};base64,{encoded}"}},
+        ]
+        if prompt:
+            parts.append({"type": "text", "text": prompt})
+        messages.append({"role": "user", "content": parts})
+    elif prompt or not messages:
+        messages.append({"role": "user", "content": prompt})
+    return messages
 
 
 def _healthy(ep: dict[str, Any] | None) -> bool:
@@ -147,6 +201,7 @@ class ZndxInferenceServicer(ipb_grpc.InferenceServicer):
             inputs=[
                 tensor(name="prompt", datatype="BYTES", shape=[1]),
                 tensor(name="messages", datatype="BYTES", shape=[1]),
+                tensor(name="video", datatype="BYTES", shape=[1]),
             ],
             outputs=[tensor(name="completion", datatype="BYTES", shape=[1])],
         )
@@ -227,23 +282,9 @@ class ZndxInferenceServicer(ipb_grpc.InferenceServicer):
             )
             return
         from gaius.engine.backends.vllm_controller import VLLMRequest
-        from gaius.engine.grpc.servicers.inference_servicer import _bytes_input
 
-        prompt = ""
-        system = ""
-        for tensor in request.inputs:
-            text = _bytes_input(tensor)
-            if tensor.name == "prompt":
-                prompt = text
-            elif tensor.name == "system_prompt":
-                system = text
-        messages = []
-        if system:
-            messages.append({"role": "system", "content": system})
-        if prompt:
-            messages.append({"role": "user", "content": prompt})
         req = VLLMRequest(
-            messages=messages or [{"role": "user", "content": prompt}],
+            messages=messages_for_infer(request),
             agent_alias=alias,
             model=str(ep.get("model") or ""),
             temperature=0.2,
