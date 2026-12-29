@@ -52,6 +52,12 @@ export GAIUS_HX_POLARIS_URI="${GAIUS_HX_POLARIS_URI:-http://127.0.0.1:8181/api/c
 export SIGNALS_WAREHOUSE_DSN="${SIGNALS_WAREHOUSE_DSN:-postgresql://signals@127.0.0.1:5455/signals}"
 export GAIUS_WAREHOUSE_DSN="${GAIUS_WAREHOUSE_DSN:-postgresql://gaius:gaius@127.0.0.1:${PGPORT:-5444}/zndx_gaius}"
 export SIGNALS_ROOT="${SIGNALS_ROOT:-$HOME/local/src/wxs/signals}"
+# Lab weights live under $HF_HOME/hub. A parent shell may export
+# HF_HUB_CACHE to a side directory that does not hold them. Offline vLLM
+# then exits with LocalEntryNotFoundError before the endpoint is healthy.
+if [[ -n "${HF_HOME:-}" && -d "${HF_HOME}/hub" ]]; then
+  export HF_HUB_CACHE="${HF_HOME}/hub"
+fi
 # Canonical federation identity. Without this, advertise_host() falls back
 # to FQDN detection which can pick up the WAN reverse-DNS name
 # (customer.*.isp.starlink.com) — unresolvable over WARP / off-LAN, so

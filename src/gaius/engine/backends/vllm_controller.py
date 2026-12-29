@@ -237,6 +237,27 @@ def _ensure_tinybox_cuda_home() -> Path | None:
     return root
 
 
+def _hub_cache_with_snapshot(model: str, env: dict[str, str]) -> dict[str, str]:
+    """Use the hub directory that already holds ``model``.
+
+    A parent shell can export ``HF_HUB_CACHE`` to a side directory. With
+    ``HF_HUB_OFFLINE=1`` that hides the snapshot under ``$HF_HOME/hub`` and
+    vLLM exits before it loads weights.
+    """
+    cleaned = dict(env)
+    folder = "models--" + (model or "").replace("/", "--")
+    if not folder or folder == "models--":
+        return cleaned
+    cache = (cleaned.get("HF_HUB_CACHE") or "").strip()
+    if cache and os.path.isdir(os.path.join(cache, folder)):
+        return cleaned
+    home = (cleaned.get("HF_HOME") or "").strip()
+    hub = os.path.join(home, "hub") if home else ""
+    if hub and os.path.isdir(os.path.join(hub, folder)):
+        cleaned["HF_HUB_CACHE"] = hub
+    return cleaned
+
+
 def _tinybox_cuda_compile_env(env: dict[str, str]) -> dict[str, str]:
     """Host gcc-11 + CUDA 12.4; Nix libstdc++ must not reach cicc.
 
@@ -965,6 +986,7 @@ class VLLMController:
         it. Humming's nvrtc_compile is wrapped to drop it for that exec only.
         nvcc, if Humming calls it, is the tinybox wrapper.
         """
+        env = _hub_cache_with_snapshot(model, env)
         if not self._uses_inkling_runtime(model):
             return _tinybox_cuda_compile_env(env)
         cleaned = dict(env)

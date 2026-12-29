@@ -59,6 +59,41 @@ def test_inkling_argv_binds_loopback_and_skips_kv_offload() -> None:
     assert "--tensor-parallel-size" in argv
 
 
+def test_child_env_uses_the_hub_that_holds_the_snapshot(tmp_path: Path) -> None:
+    side = tmp_path / "side"
+    hub = tmp_path / "home" / "hub"
+    (side / "models--Other--only").mkdir(parents=True)
+    (hub / "models--Qwen--Qwen3.8-27B").mkdir(parents=True)
+    ctrl = _controller()
+    env = ctrl._child_env(
+        "Qwen/Qwen3.8-27B",
+        {
+            "HF_HUB_CACHE": str(side),
+            "HF_HOME": str(tmp_path / "home"),
+            "HF_HUB_OFFLINE": "1",
+            "LD_LIBRARY_PATH": "/keep",
+            "PATH": "/usr/bin",
+        },
+    )
+    assert env["HF_HUB_CACHE"] == str(hub)
+
+
+def test_child_env_keeps_a_cache_that_already_has_the_snapshot(tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    (cache / "models--Qwen--Qwen3.8-27B").mkdir(parents=True)
+    ctrl = _controller()
+    env = ctrl._child_env(
+        "Qwen/Qwen3.8-27B",
+        {
+            "HF_HUB_CACHE": str(cache),
+            "HF_HOME": str(tmp_path / "missing"),
+            "LD_LIBRARY_PATH": "/keep",
+            "PATH": "/usr/bin",
+        },
+    )
+    assert env["HF_HUB_CACHE"] == str(cache)
+
+
 def test_stock_argv_stays_on_the_engine_binary() -> None:
     ctrl = _controller()
     argv = ctrl.default_serve_argv(_proc("Qwen/Qwen3.8-27B"), _endpoint(), ctrl._binary_for("Qwen/Qwen3.8-27B"))
