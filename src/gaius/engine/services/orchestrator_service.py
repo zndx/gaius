@@ -641,6 +641,45 @@ class OrchestratorService:
             if wp is not None:
                 wp.settle(f"ceded {alias} to {kind or 'activity'} {activity_id}")
 
+    def release_surplus(self, required: frozenset[str]) -> None:
+        """Drop models whose Signals activity has ended.
+
+        Thinking is the baseline and is not in ``required``. Moshi stays
+        only while an interactive session is running. The decisions
+        replicas stay only while a decisions or systemone activity is.
+        """
+        self._schedule_model_order(self._release_surplus(required))
+
+    async def _release_surplus(self, required: frozenset[str]) -> None:
+        from gaius.engine.resources.gpu_occupancy import list_occupants, terminate_occupant
+
+        occupants = await asyncio.to_thread(list_occupants)
+        if "moshi" not in required:
+            for occ in occupants:
+                if "moshi" not in occ.command.lower():
+                    continue
+                try:
+                    await asyncio.to_thread(terminate_occupant, occ.pid)
+                    logger.info("stopped moshi pid %s; no interactive session is running", occ.pid)
+                except Exception:
+                    logger.exception("stop moshi pid %s failed", occ.pid)
+        if "decisions" not in required:
+            for alias in ("d3-flash-0", "d3-flash-1"):
+                known = self._d3.get_process(alias) is not None
+                resident = any(occ.workload == alias for occ in occupants)
+                if not known and not resident:
+                    continue
+                try:
+                    if known:
+                        await self.stop_endpoint(alias)
+                    else:
+                        for occ in occupants:
+                            if occ.workload == alias:
+                                await asyncio.to_thread(terminate_occupant, occ.pid)
+                    logger.info("stopped %s; no decisions activity is running", alias)
+                except Exception:
+                    logger.exception("stop %s after decisions activity failed", alias)
+
     def apply_model_order(self, order: Any) -> None:
         """Stop the yielded endpoint and start the deployed one. Signals asked."""
         logger.info(

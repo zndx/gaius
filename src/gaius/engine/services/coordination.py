@@ -176,6 +176,8 @@ POSTURE_DEPLOY = "deploy"
 # the declare so a Signals process that has not yet loaded the stamp still
 # broadcasts the handover. Light and heavy are the claims, not precludes.
 DECISIONS_KIND = "decisions"
+DECISIONS_KINDS = frozenset({"decisions", "systemone"})
+AGENT_RTC_LEAF = "root.internal.inference.agent-rtc"
 POSTURE_FEDERATION_GPU = "federation.gpu"
 POSTURE_YIELD = "yield"
 HANDOVER_HORIZON_S = 2 * 3600.0
@@ -359,6 +361,36 @@ def embed_card_decision(gpu: int, occupants: list[Any]) -> str:
     ):
         return "wait"
     return "reclaim"
+
+
+def _claim_leaves(activity: dict[str, Any]) -> set[str]:
+    leaves: set[str] = set()
+    for claim in activity.get("claims") or []:
+        if isinstance(claim, dict):
+            leaves.add(str(claim.get("leaf") or ""))
+    return leaves
+
+
+def deployment_required(view: dict[str, dict[str, Any]]) -> frozenset[str]:
+    """What a RUNNING Signals activity still requires on this box.
+
+    The watch stream is the Airflow picture: each in-force run is an
+    activity. ``moshi`` stays only for an ``interactive_session`` (or an
+    ``agent-rtc`` claim). ``decisions`` stays only for a ``decisions`` or
+    ``systemone`` activity. Thinking is the baseline and is not in this set.
+    """
+    need: set[str] = set()
+    for activity in view.values():
+        if activity.get("state") != "running":
+            continue
+        kind = str(activity.get("kind") or "")
+        leaves = _claim_leaves(activity)
+        postures = {str(k): str(v) for k, v in (activity.get("postures") or {}).items()}
+        if kind == "interactive_session" or AGENT_RTC_LEAF in leaves:
+            need.add("moshi")
+        if kind in DECISIONS_KINDS or postures.get("gaius.endpoint.decisions") == POSTURE_DEPLOY:
+            need.add("decisions")
+    return frozenset(need)
 
 
 def embed_order_ready(order: ModelOrder, endpoints: dict[str, Any]) -> bool:
@@ -1017,6 +1049,7 @@ class CoordinationWatcher:
         for a, transition in transitions:
             self._publish(a, transition, by_activity.get(str(a.get("activity_id") or ""), []), at_ns)
         self._reconcile_models()
+        self._release_surplus()
 
     def _reconcile_models(self) -> None:
         """Apply or undo a vision deploy carried on a RUNNING activity."""
@@ -1045,6 +1078,16 @@ class CoordinationWatcher:
             else:
                 applied.pop(aid, None)
         self._model_orders = applied
+
+    def _release_surplus(self) -> None:
+        """Stop moshi and decisions replicas no RUNNING activity still requires."""
+        fn = getattr(self.orchestrator, "release_surplus", None)
+        if not callable(fn):
+            return
+        try:
+            fn(deployment_required(self.view.activities))
+        except Exception:  # noqa: BLE001 — a release miss must not kill the watcher
+            logger.exception("coordination: release_surplus failed")
 
     def _cede(self, alias: str, a: dict[str, Any]) -> None:
         aid = str(a.get("activity_id") or "")
