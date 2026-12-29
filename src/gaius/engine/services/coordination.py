@@ -363,107 +363,29 @@ def embed_card_decision(gpu: int, occupants: list[Any]) -> str:
     return "reclaim"
 
 
-THINKING_GPUS = (0, 1, 2, 3)
-THINKING_MODEL = "Qwen/Qwen3.8-27B"
-DECISIONS_MODEL = "vllm-sr/d3-flash"
 DECISION_ALIASES = ("d3-flash-0", "d3-flash-1")
 
 
 @dataclass(frozen=True)
-class DeployedModel:
-    """One process the active workloads require."""
+class ActiveWorkload:
+    """One Airflow run that is in force, joined to its catalogue entry.
 
-    alias: str
-    model: str
-    gpus: tuple[int, ...]
-    kind: str
-    activity_id: str = ""
-
-
-def _running(view: dict[str, dict[str, Any]]) -> list[tuple[str, dict[str, Any]]]:
-    return [
-        (str(aid), activity)
-        for aid, activity in view.items()
-        if activity.get("state") == "running"
-    ]
-
-
-def resolve_deployment(view: dict[str, dict[str, Any]]) -> tuple[DeployedModel, ...]:
-    """The models that should be loaded, read off the running activities.
-
-    Thinking occupies GPUs 0–3 unless a vision activity yields it. An
-    interactive session keeps the first leftover card (GPU 5) for moshi.
-    Embed and decisions then share whatever leftover cards remain, the
-    newer activity choosing first. Neither takes the session's card.
+    ``claims`` are the run's queue tokens (leaf, count), not card indexes.
+    ``postures`` are the run's postures. A catalogue entry that has no
+    running activity is not in this profile, even when the entry itself
+    names postures.
     """
-    vision: tuple[str, int, str, int] | None = None
-    embed: tuple[str, int, int, str] | None = None
-    decisions: tuple[str, int] | None = None
-    session = False
-    for aid, activity in _running(view):
-        postures = {str(k): str(v) for k, v in (activity.get("postures") or {}).items()}
-        kind = str(activity.get("kind") or "")
-        declared = int(activity.get("declared_ns") or 0)
-        if kind == "interactive_session" or AGENT_RTC_LEAF in _claim_leaves(activity):
-            session = True
-        if kind in DECISIONS_KINDS or postures.get("gaius.endpoint.decisions") == POSTURE_DEPLOY:
-            if decisions is None or declared >= decisions[1]:
-                decisions = (aid, declared)
-        if postures.get("gaius.endpoint.embed") == POSTURE_DEPLOY:
-            try:
-                replicas = int(postures.get("gaius.embed.replicas", "1"))
-            except ValueError:
-                replicas = 1
-            replicas = max(1, min(replicas, len(LEFTOVER_EMBED_GPUS)))
-            if embed is None or declared >= embed[1]:
-                embed = (aid, declared, replicas, postures.get("gaius.embed.model", "").strip())
-        if (
-            postures.get("gaius.endpoint.thinking") == POSTURE_YIELD
-            and postures.get("gaius.endpoint.vision") == POSTURE_DEPLOY
-        ):
-            precision = postures.get("gaius.vision.precision", "bf16").strip().lower()
-            if precision in {"nvfp4", "fp4"}:
-                continue
-            try:
-                tp = int(postures.get("gaius.vision.tensor_parallel", "4"))
-            except ValueError:
-                tp = 4
-            if tp not in (2, 4):
-                tp = 4
-            if vision is None or declared >= vision[1]:
-                vision = (aid, declared, postures.get("gaius.vision.model", "").strip(), tp)
 
-    slots: list[DeployedModel] = []
-    if vision is not None:
-        aid, _declared, model, tp = vision
-        slots.append(DeployedModel("vision", model, tuple(range(tp)), "vision", aid))
-    else:
-        slots.append(DeployedModel("thinking", THINKING_MODEL, THINKING_GPUS, "thinking"))
-
-    free = list(LEFTOVER_EMBED_GPUS)
-    if session:
-        gpu = free.pop(0)
-        slots.append(DeployedModel("moshi", "moshi", (gpu,), "moshi"))
-
-    claimants: list[tuple[str, int]] = []
-    if embed is not None:
-        claimants.append(("embed", embed[1]))
-    if decisions is not None:
-        claimants.append(("decisions", decisions[1]))
-    for kind, _declared in sorted(claimants, key=lambda item: item[1], reverse=True):
-        if kind == "embed" and embed is not None and free:
-            aid, _declared, replicas, model = embed
-            take = free[:replicas]
-            del free[: len(take)]
-            for gpu in take:
-                slots.append(DeployedModel(f"embed-{gpu}", model, (gpu,), "embed", aid))
-        elif kind == "decisions" and decisions is not None and free:
-            aid = decisions[0]
-            take = free[: len(DECISION_ALIASES)]
-            del free[: len(take)]
-            for alias, gpu in zip(DECISION_ALIASES, take):
-                slots.append(DeployedModel(alias, DECISIONS_MODEL, (gpu,), "decisions", aid))
-    return tuple(slots)
+    workload_id: str
+    kind: str
+    peer: str
+    dag_id: str
+    run_id: str
+    runner: str
+    source: str
+    claims: tuple[tuple[str, int], ...]
+    postures: tuple[tuple[str, str], ...]
+    activity_id: str
 
 
 def _claim_leaves(activity: dict[str, Any]) -> set[str]:
@@ -474,10 +396,86 @@ def _claim_leaves(activity: dict[str, Any]) -> set[str]:
     return leaves
 
 
-def deployment_required(view: dict[str, dict[str, Any]]) -> frozenset[str]:
-    """``moshi`` and ``decisions`` when ``resolve_deployment`` still places them."""
-    kinds = {slot.kind for slot in resolve_deployment(view)}
-    return frozenset(kind for kind in ("moshi", "decisions") if kind in kinds)
+def _catalogue_row(activity: dict[str, Any], catalogue: list[dict[str, Any]] | tuple) -> dict[str, Any] | None:
+    dag = str(activity.get("dag_id") or "")
+    kind = str(activity.get("kind") or "")
+    peer = str(activity.get("peer") or "")
+    for row in catalogue:
+        if dag and str(row.get("dag_id") or "") == dag:
+            return row
+        if str(row.get("kind") or "") == kind and str(row.get("peer") or "") == peer:
+            return row
+    return None
+
+
+def _workload_record(record: Any) -> dict[str, Any]:
+    """One Scheduler/ListWorkloads row, flat."""
+    hint = record.workload
+    return {
+        "id": str(hint.id),
+        "kind": str(hint.kind),
+        "peer": str(record.peer),
+        "dag_id": str(record.dag_id),
+        "runner": str(hint.runner),
+        "source": str(hint.source),
+        "state": str(record.state),
+        "enabled": bool(hint.enabled),
+        "claims": [{"leaf": str(c.leaf), "gpu": int(c.gpu)} for c in hint.claims],
+        "postures": {str(k): str(v) for k, v in hint.postures.items()},
+    }
+
+
+def active_profile(
+    activities: dict[str, dict[str, Any]],
+    catalogue: list[dict[str, Any]] | tuple = (),
+) -> tuple[ActiveWorkload, ...]:
+    """RUNNING activities joined to Scheduler/ListWorkloads.
+
+    The catalogue is what peers submitted. A row there is not an active
+    workload. Only a run Signals still reports as running is.
+    """
+    out: list[ActiveWorkload] = []
+    for aid, activity in activities.items():
+        if activity.get("state") != "running":
+            continue
+        row = _catalogue_row(activity, catalogue) or {}
+        claims = tuple(
+            (str(c.get("leaf") or ""), int(c.get("gpu") or 0))
+            for c in (activity.get("claims") or [])
+            if isinstance(c, dict)
+        )
+        postures = tuple(sorted((str(k), str(v)) for k, v in (activity.get("postures") or {}).items()))
+        out.append(
+            ActiveWorkload(
+                workload_id=str(row.get("id") or ""),
+                kind=str(activity.get("kind") or row.get("kind") or ""),
+                peer=str(activity.get("peer") or row.get("peer") or ""),
+                dag_id=str(activity.get("dag_id") or row.get("dag_id") or ""),
+                run_id=str(activity.get("run_id") or ""),
+                runner=str(row.get("runner") or ""),
+                source=str(row.get("source") or ""),
+                claims=claims,
+                postures=postures,
+                activity_id=str(aid),
+            )
+        )
+    return tuple(out)
+
+
+def deployment_required(
+    view: dict[str, dict[str, Any]],
+    catalogue: list[dict[str, Any]] | tuple = (),
+) -> frozenset[str]:
+    """Models a running workload still requires. Catalogue rows do not count."""
+    need: set[str] = set()
+    for workload in active_profile(view, catalogue):
+        leaves = {leaf for leaf, _tokens in workload.claims}
+        postures = dict(workload.postures)
+        if workload.kind == "interactive_session" or AGENT_RTC_LEAF in leaves:
+            need.add("moshi")
+        if workload.kind in DECISIONS_KINDS or postures.get("gaius.endpoint.decisions") == POSTURE_DEPLOY:
+            need.add("decisions")
+    return frozenset(need)
 
 
 def embed_order_ready(order: ModelOrder, endpoints: dict[str, Any]) -> bool:
@@ -520,13 +518,12 @@ def model_orders(view: dict[str, dict[str, Any]], project: str = PROJECT) -> lis
         if not deploys:
             continue
         if "embed" in deploys:
-            gpus = tuple(
-                slot.gpus[0]
-                for slot in resolve_deployment(view)
-                if slot.kind == "embed" and slot.activity_id == str(aid)
-            )
-            if not gpus:
-                continue
+            try:
+                replicas = int(postures.get(f"{prefix}embed.replicas", "1"))
+            except ValueError:
+                replicas = 1
+            replicas = max(1, min(replicas, len(LEFTOVER_EMBED_GPUS)))
+            gpus = LEFTOVER_EMBED_GPUS[:replicas]
             out.append(
                 ModelOrder(
                     activity_id=str(aid),
@@ -710,6 +707,8 @@ class CoordinationWatcher:
     # Live start() turns this on. Tests leave it off so a pass does not call Airflow.
     reconcile_airflow: bool = False
     _tick_refreshed_at: float = 0.0
+    # Scheduler/ListWorkloads. A row is the catalogue, not a running workload.
+    catalogue: tuple[dict[str, Any], ...] = ()
 
     # ── lifecycle ────────────────────────────────────────────────────────────
     def start(self) -> asyncio.Task:
@@ -1169,14 +1168,14 @@ class CoordinationWatcher:
         self._model_orders = applied
 
     def _converge_deployment(self) -> None:
-        """Drive the orchestrator from the deployment the activities resolve to."""
-        plan = resolve_deployment(self.view.activities)
+        """Drive the orchestrator from the active Airflow workload profile."""
+        profile = active_profile(self.view.activities, self.catalogue)
         fn = getattr(self.orchestrator, "converge_deployment", None)
         if not callable(fn):
             self._release_surplus()
             return
         try:
-            fn(plan)
+            fn(profile)
         except Exception:  # noqa: BLE001 — a converge miss must not kill the watcher
             logger.exception("coordination: converge_deployment failed")
 
@@ -1186,7 +1185,7 @@ class CoordinationWatcher:
         if not callable(fn):
             return
         try:
-            fn(deployment_required(self.view.activities))
+            fn(deployment_required(self.view.activities, self.catalogue))
         except Exception:  # noqa: BLE001 — a release miss must not kill the watcher
             logger.exception("coordination: release_surplus failed")
 
@@ -1305,6 +1304,23 @@ class CoordinationWatcher:
         except asyncio.TimeoutError:
             pass
 
+    async def refresh_catalogue(self) -> None:
+        """Scheduler/ListWorkloads. Failure keeps the previous catalogue."""
+        from grpc import aio
+
+        from gaius.engine.generated.zndx.scheduler.v1 import scheduler_pb2 as spb
+        from gaius.engine.generated.zndx.scheduler.v1 import scheduler_pb2_grpc as spb_grpc
+
+        try:
+            async with aio.insecure_channel(self.target) as channel:
+                resp = await spb_grpc.SchedulerStub(channel).ListWorkloads(
+                    spb.ListWorkloadsRequest(), timeout=5
+                )
+        except Exception as exc:  # noqa: BLE001 — the activity snapshot still stands
+            logger.warning("coordination: ListWorkloads failed: %s", exc)
+            return
+        self.catalogue = tuple(_workload_record(record) for record in resp.records)
+
     async def _watch_once(self) -> None:
         from grpc import aio
 
@@ -1346,6 +1362,7 @@ class CoordinationWatcher:
                     at = int(msg.observed_ns) if int(msg.observed_ns) > 0 else now_ns()
                     # The local clock decides horizons; Signals' observed_ns
                     # timestamps the view.
+                    await self.refresh_catalogue()
                     self.ingest([activity_to_dict(a) for a in msg.activities], now_ns())
                     self.view.observed_ns = at
                     await self._workload_pass_safely()

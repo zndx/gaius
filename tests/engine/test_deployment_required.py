@@ -1,88 +1,80 @@
-"""The running activities are the deployment."""
+"""The active profile is the Airflow runs, joined to the catalogue."""
 
-from gaius.engine.services.coordination import deployment_required, resolve_deployment
+from gaius.engine.services.coordination import active_profile, deployment_required
 
 
 def _running(kind: str, **extra: object) -> dict:
-    row = {"state": "running", "kind": kind, "postures": {}, "claims": []}
+    row = {"state": "running", "kind": kind, "peer": "", "dag_id": "", "run_id": "", "postures": {}, "claims": []}
     row.update(extra)
     return row
 
 
-def test_nothing_running_requires_neither_moshi_nor_decisions() -> None:
-    assert deployment_required({}) == frozenset()
-    assert deployment_required({"old": {"state": "released", "kind": "interactive_session"}}) == frozenset()
+CATALOGUE = (
+    {
+        "id": "task.ambient_synthesis",
+        "kind": "ambient_synthesis",
+        "peer": "gaius",
+        "dag_id": "gaius_ambient_synthesis",
+        "runner": "metaflow",
+        "source": "airflow",
+        "state": "materialized",
+    },
+    {
+        "id": "interactive.agent_rtc",
+        "kind": "interactive_session",
+        "peer": "hermes",
+        "dag_id": "",
+        "runner": "interactive",
+        "source": "engine",
+        "state": "engine_declared",
+        "postures": {
+            "gaius.endpoint.thinking": "yield",
+            "gaius.endpoint.vision": "deploy",
+        },
+    },
+)
 
 
-def test_an_interactive_session_keeps_moshi() -> None:
-    view = {"act": _running("interactive_session", peer="hermes")}
-    assert deployment_required(view) == frozenset({"moshi"})
+def test_a_catalogue_entry_is_not_an_active_workload() -> None:
+    profile = active_profile({}, CATALOGUE)
+    assert profile == ()
+    assert deployment_required({}, CATALOGUE) == frozenset()
 
 
-def test_an_agent_rtc_claim_keeps_moshi() -> None:
-    view = {
+def test_a_running_dag_joins_its_catalogue_row_and_keeps_the_run_claims() -> None:
+    activities = {
         "act": _running(
-            "maintenance_pause",
-            claims=[{"leaf": "root.internal.inference.agent-rtc", "gpu": 1}],
+            "ambient_synthesis",
+            peer="gaius",
+            dag_id="gaius_ambient_synthesis",
+            run_id="scheduled__2026-12-29T23:40:00+00:00",
+            claims=[{"leaf": "root.internal.inference.light", "gpu": 1}],
+            postures={"zndx.logical_date": "2026-12-29T23:40:00+00:00"},
         )
     }
-    assert "moshi" in deployment_required(view)
+    profile = active_profile(activities, CATALOGUE)
+    assert len(profile) == 1
+    workload = profile[0]
+    assert workload.workload_id == "task.ambient_synthesis"
+    assert workload.runner == "metaflow"
+    assert workload.source == "airflow"
+    assert workload.claims == (("root.internal.inference.light", 1),)
+    assert deployment_required(activities, CATALOGUE) == frozenset()
 
 
-def test_a_decisions_activity_keeps_the_replicas() -> None:
-    view = {"act": _running("decisions")}
-    assert deployment_required(view) == frozenset({"decisions"})
+def test_an_interactive_session_run_requires_moshi_and_the_template_does_not() -> None:
+    assert deployment_required({}, CATALOGUE) == frozenset()
+    activities = {"act": _running("interactive_session", peer="hermes")}
+    assert deployment_required(activities, CATALOGUE) == frozenset({"moshi"})
+    assert active_profile(activities, CATALOGUE)[0].workload_id == "interactive.agent_rtc"
 
 
-def test_decisions_alone_takes_both_leftover_cards() -> None:
-    view = {"act": _running("decisions", declared_ns=1)}
-    slots = {slot.alias: slot.gpus for slot in resolve_deployment(view)}
-    assert slots["thinking"] == (0, 1, 2, 3)
-    assert slots["d3-flash-0"] == (5,)
-    assert slots["d3-flash-1"] == (4,)
-    assert "moshi" not in slots
+def test_a_decisions_run_requires_the_replicas() -> None:
+    activities = {"act": _running("decisions")}
+    assert deployment_required(activities) == frozenset({"decisions"})
 
 
-def test_an_interactive_session_keeps_gpu_5_from_the_embedders() -> None:
-    view = {
-        "session": _running("interactive_session", declared_ns=1),
-        "embed": _running(
-            "maintenance_pause",
-            declared_ns=2,
-            postures={
-                "gaius.endpoint.thinking": "hold-uptime",
-                "gaius.endpoint.embed": "deploy",
-                "gaius.embed.model": "mistralai/Mistral-Multimodal-Embed-1B",
-                "gaius.embed.replicas": "2",
-            },
-        ),
-    }
-    slots = {slot.alias: slot.gpus for slot in resolve_deployment(view)}
-    assert slots["moshi"] == (5,)
-    assert slots["thinking"] == (0, 1, 2, 3)
-    assert slots["embed-4"] == (4,)
-    assert "embed-5" not in slots
-
-
-def test_a_newer_embed_request_chooses_before_an_older_decisions_run() -> None:
-    view = {
-        "dec": _running("decisions", declared_ns=1),
-        "embed": _running(
-            "maintenance_pause",
-            declared_ns=5,
-            postures={
-                "gaius.endpoint.embed": "deploy",
-                "gaius.embed.model": "mistralai/Mistral-Multimodal-Embed-1B",
-                "gaius.embed.replicas": "1",
-            },
-        ),
-    }
-    aliases = {slot.alias for slot in resolve_deployment(view)}
-    assert "embed-5" in aliases
-    assert "d3-flash-0" in aliases
-    assert "d3-flash-1" not in aliases
-
-
-def test_a_scheduled_tick_does_not_keep_either_model() -> None:
-    view = {"act": _running("article_curate", peer="gaius")}
-    assert deployment_required(view) == frozenset()
+def test_a_released_session_drops_out_of_the_profile() -> None:
+    activities = {"old": {"state": "released", "kind": "interactive_session", "peer": "hermes"}}
+    assert active_profile(activities, CATALOGUE) == ()
+    assert deployment_required(activities, CATALOGUE) == frozenset()

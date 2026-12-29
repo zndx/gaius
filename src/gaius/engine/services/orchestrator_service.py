@@ -641,28 +641,26 @@ class OrchestratorService:
             if wp is not None:
                 wp.settle(f"ceded {alias} to {kind or 'activity'} {activity_id}")
 
-    def converge_deployment(self, plan: tuple) -> None:
-        """Match the processes to the deployment the running activities require."""
-        required = frozenset(slot.kind for slot in plan if slot.kind in {"moshi", "decisions"})
-        self.release_surplus(required)
-        for slot in plan:
-            if slot.kind != "decisions":
-                continue
-            self._schedule_model_order(self._ensure_decision_slot(slot))
+    def converge_deployment(self, profile: tuple) -> None:
+        """Match processes to the active Airflow profile. Cards are not named."""
+        from gaius.engine.services.coordination import deployment_required
 
-    async def _ensure_decision_slot(self, slot: Any) -> None:
-        alias = str(slot.alias)
+        view = {w.activity_id: {"state": "running", "kind": w.kind, "claims": [{"leaf": leaf, "gpu": tokens} for leaf, tokens in w.claims], "postures": dict(w.postures)} for w in profile}
+        self.release_surplus(deployment_required(view))
+        if any(w.kind in {"decisions", "systemone"} for w in profile):
+            for alias in ("d3-flash-0", "d3-flash-1"):
+                self._schedule_model_order(self._ensure_decision_replica(alias))
+
+    async def _ensure_decision_replica(self, alias: str) -> None:
         proc = self._d3.get_process(alias)
         from gaius.engine.backends.vllm_controller import ProcessStatus
 
         if proc is not None and proc.status in (ProcessStatus.HEALTHY, ProcessStatus.STARTING):
             return
-        gpu = int(slot.gpus[0])
-        await asyncio.to_thread(self._reclaim_declarative_card, gpu)
         try:
-            await self.start_endpoint(alias, gpu_ids=[gpu])
+            await self.start_endpoint(alias)
         except Exception:
-            logger.exception("start %s on GPU %s failed", alias, gpu)
+            logger.exception("start %s for the active decisions workload failed", alias)
 
     def release_surplus(self, required: frozenset[str]) -> None:
         """Drop models whose Signals activity has ended.
