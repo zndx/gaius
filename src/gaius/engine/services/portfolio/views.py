@@ -11,9 +11,14 @@ rejection.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from gaius.engine.services.portfolio.aperture import symbol_in_text
+
+_EXCH_PREFIX = re.compile(
+    r"^(?:NYSE|NASDAQ|NASDAQGS|NASDAQGM|AMEX|NYSEARCA|NYSEMKT|TSX|EPA|PAR)\s*:\s*"
+)
 
 GURU_VIEW = (
     "Portfolio views were not usable.\n"
@@ -40,7 +45,7 @@ def parse_views(
     for row in data.get("rejected") or []:
         if not isinstance(row, dict):
             continue
-        symbol = str(row.get("symbol") or "").strip().upper()
+        symbol = _listing(str(row.get("symbol") or ""))
         reason = str(row.get("reason") or "").strip()
         if symbol and len(reason) >= 20:
             rejected.append({"symbol": symbol, "reason": reason})
@@ -82,7 +87,7 @@ def _one(
 ) -> dict[str, Any] | None:
     if not isinstance(row, dict):
         return None
-    symbol = str(row.get("symbol") or "").strip().upper()
+    symbol = _listing(str(row.get("symbol") or ""))
     origin = str(row.get("origin") or "").strip()
     thesis = str(row.get("thesis") or "").strip()
     if origin not in allowed_origins or not symbol:
@@ -113,6 +118,12 @@ def _one(
         "confidence": confidence,
         "excess_annual": excess,
     }
+
+
+def _listing(value: str) -> str:
+    """`$NET` and `NYSE: NET` are the same listing as NET."""
+    raw = (value or "").strip().upper().lstrip("$")
+    return _EXCH_PREFIX.sub("", raw).strip()
 
 
 def _object(raw: str) -> dict[str, Any]:

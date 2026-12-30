@@ -97,6 +97,28 @@ def test_a_cited_passage_admits_a_symbol_the_prebuilt_set_does_not_hold() -> Non
     assert [view["symbol"] for view in parsed["novel"]] == ["NET"]
 
 
+def test_a_dollar_or_exchange_prefix_still_cites_the_listing() -> None:
+    passage = buffer_passage(_row(
+        id="9",
+        content="The sleeve holds $NET next to the bank.",
+    ))
+    raw = """{"novel":[{"symbol":"NYSE: NET","excess_annual":0.04,"confidence":0.5,
+        "origin":"buf:9","thesis":"The passage names the network operator as a sleeve, which is a balance rather than a headline."}],
+        "book_views":[],
+        "rejected":[{"symbol":"$INTC","reason":"No passage in this reading gives Intel a new fact."}]}"""
+    parsed = parse_views(
+        raw,
+        allowed_origins={"buf:9"},
+        universe=set(),
+        held=set(),
+        origin_titles={"buf:9": passage.shown[:240]},
+        outsiders=["NET", "INTC"],
+        origin_texts={"buf:9": passage.shown},
+    )
+    assert parsed["novel"][0]["symbol"] == "NET"
+    assert parsed["rejected"][0]["symbol"] == "INTC"
+
+
 def test_omitting_origin_texts_still_requires_the_prebuilt_set() -> None:
     raw = """{"novel":[{"symbol":"WIDE","excess_annual":0.05,"confidence":0.4,
         "origin":"buf:9","thesis":"The plant raises contracted volume for three years, which the headline does not quantify."}],

@@ -249,15 +249,19 @@ async def run_portfolio_cycle(
         1,
     )
     text = await (complete or _thinking)(prompt)
-    parsed = parse_views(
-        text,
-        allowed_origins=set(origin_texts),
-        universe=set(held),
-        held=set(held),
-        origin_titles={origin: shown[:240] for origin, shown in origin_texts.items()},
-        outsiders=[s for s in _carried(chosen, held) if s not in held],
-        origin_texts=origin_texts,
-    )
+    try:
+        parsed = parse_views(
+            text,
+            allowed_origins=set(origin_texts),
+            universe=set(held),
+            held=set(held),
+            origin_titles={origin: shown[:240] for origin, shown in origin_texts.items()},
+            outsiders=[s for s in _carried(chosen, held) if s not in held],
+            origin_texts=origin_texts,
+        )
+    except RuntimeError as exc:
+        excerpt = " ".join((text or "").split())[:500]
+        raise RuntimeError(f"{exc}\n  reply: {excerpt}") from exc
     rejected = {row["symbol"] for row in parsed["rejected"]}
     novel = [view for view in parsed["novel"] if view["symbol"] not in rejected]
     novel.sort(key=lambda view: (-float(view["confidence"]), view["symbol"]))
