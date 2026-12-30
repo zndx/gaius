@@ -342,13 +342,16 @@ async def _thinking(prompt: str) -> str:
 
 
 async def _persist(pool: Any, marked: dict[str, Any], now: datetime) -> None:
+    as_of = marked["as_of"]
+    if isinstance(as_of, str):
+        as_of = date.fromisoformat(as_of)
     async with pool.acquire() as conn:
         await conn.execute(
             """
             INSERT INTO portfolio_books (book, as_of, lines, support, meta)
-            VALUES ('paper', $1::date, $2::jsonb, $3::text[], $4::jsonb)
+            VALUES ('paper', $1, $2::jsonb, $3::text[], $4::jsonb)
             """,
-            marked["as_of"],
+            as_of,
             json.dumps(marked["lines"]),
             marked["support"],
             json.dumps({"decision": marked["decision"], "in_well": marked["in_well"], "title": marked["title"]}),
