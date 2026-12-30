@@ -114,10 +114,11 @@ def test_sixteen_png_frames_return_an_fp32_vector(monkeypatch):
     from gaius.engine.video import embed_frames as real_embed
 
     seen: list[bytes] = []
+    urls: list[str | None] = []
 
     def _embed(frames, *, base_url=None):
-        del base_url
         seen.extend(frames)
+        urls.append(base_url)
         return [0.25] * 1024
 
     monkeypatch.setattr("gaius.engine.video.embed_frames", _embed)
@@ -131,7 +132,11 @@ def test_sixteen_png_frames_return_an_fp32_vector(monkeypatch):
         orchestrator_service=SimpleNamespace(
             get_status=lambda: {
                 "endpoints": {
-                    "embed-5": {"status": "healthy", "model": "mistralai/Mistral-Multimodal-Embed-1B"},
+                    "embed-5": {
+                        "status": "healthy",
+                        "model": "mistralai/Mistral-Multimodal-Embed-1B",
+                        "port": 8081,
+                    },
                 }
             }
         ),
@@ -158,6 +163,7 @@ def test_sixteen_png_frames_return_an_fp32_vector(monkeypatch):
     assert list(final.outputs[0].shape) == [1024]
     assert len(final.outputs[0].contents.fp32_contents) == 1024
     assert len(seen) == 16
+    assert urls == ["http://127.0.0.1:8081/v1"]
     assert all(blob.startswith(b"\x89PNG") for blob in seen)
 
 
@@ -202,6 +208,15 @@ def test_a_video_blob_is_not_an_embed_window(monkeypatch):
         assert "FP32[1024]" in str(exc)
     else:
         raise AssertionError("a video completion tensor was accepted as a window")
+
+
+def test_engine_registers_the_orchestrator_singleton():
+    import inspect
+
+    from gaius.engine.server import GaiusEngine
+
+    source = inspect.getsource(GaiusEngine._init_orchestrator)
+    assert "set_orchestrator_service(self._orchestrator_service)" in source
 
 
 def test_a_text_request_stays_a_string_message():

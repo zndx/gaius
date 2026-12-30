@@ -421,9 +421,11 @@ class ZndxInferenceServicer(ipb_grpc.InferenceServicer):
                     text=json.dumps({"phase": "generating", "detail": "frames"}),
                     model=model,
                 )
-                from gaius.engine.video import embed_frames
+                from gaius.engine.video import embed_frames, endpoint_base_url
 
-                vector = await asyncio.to_thread(embed_frames, frames)
+                vector = await asyncio.to_thread(
+                    embed_frames, frames, base_url=endpoint_base_url(ep)
+                )
                 finish = "stop"
                 yield embedding_response(
                     capability=name,

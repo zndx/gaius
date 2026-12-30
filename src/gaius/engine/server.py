@@ -457,7 +457,10 @@ class GaiusEngine:
 
     async def _init_orchestrator(self) -> None:
         """Initialize orchestrator service for endpoint management."""
-        from .services.orchestrator_service import OrchestratorService
+        from .services.orchestrator_service import (
+            OrchestratorService,
+            set_orchestrator_service,
+        )
 
         if self._backend_router is None:
             raise RuntimeError(
@@ -470,6 +473,10 @@ class GaiusEngine:
             resource_manager=self._resource_manager,
             backend_router=self._backend_router,
         )
+        # Clipstral lookup and /video call this singleton. The gRPC servicer
+        # holds the same object; without this registration those callers raise
+        # #ORCH.00000001.SVCNOTINIT even while ModelReady is true.
+        set_orchestrator_service(self._orchestrator_service)
         await self._orchestrator_service.start()
         self._backend_router.optillm.set_vllm_ensure(
             self._orchestrator_service.demand_vllm_for_optillm

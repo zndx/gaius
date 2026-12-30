@@ -75,6 +75,14 @@ def _one_endpoint() -> str:
     return urls[0]
 
 
+def endpoint_base_url(endpoint: dict[str, Any] | None) -> str | None:
+    """OpenAI base URL of the replica ModelReady already selected."""
+    port = endpoint.get("port") if isinstance(endpoint, dict) else None
+    if not port:
+        return None
+    return f"http://127.0.0.1:{int(port)}/v1"
+
+
 def embed_frames(frames: list[bytes], *, base_url: str | None = None) -> list[float]:
     """One vector for these PNG frames, from the assigned embed server."""
     if not frames:
