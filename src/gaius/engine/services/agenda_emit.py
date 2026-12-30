@@ -85,6 +85,7 @@ def upsert(
             now=now,
             intent=intent,
             with_whom=with_whom,
+            slug=slug,
         )
     except (AgendaError, OSError) as exc:
         raise RuntimeError(f"{GURU_EMITFAIL}\n  cause: {exc}") from exc
