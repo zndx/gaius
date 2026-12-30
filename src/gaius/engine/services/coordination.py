@@ -502,6 +502,11 @@ def embed_order_ready(order: ModelOrder, endpoints: dict[str, Any]) -> bool:
     return True
 
 
+# Cards left beside thinking on 0–3. Used only when the activity does not
+# name devices. One embed process per card.
+LEFTOVER_EMBED_GPUS = (5, 4)
+
+
 def assigned_gpus(raw: str) -> tuple[int, ...] | None:
     """Device ids from an activity posture. Empty is unset. Bad text is refused."""
     text = (raw or "").strip()
@@ -523,8 +528,9 @@ def model_orders(view: dict[str, dict[str, Any]], project: str = PROJECT) -> lis
     is the AgentRTC vision swap. NVFP4 is ignored. Tensor parallel is 2 or 4.
 
     ``gaius.endpoint.embed=deploy`` is read from a RUNNING activity, not from
-    a catalogue row. ``gaius.embed.gpus`` is the device assignment on that
-    activity. An embed deploy with no assignment produces no order.
+    a catalogue row. ``gaius.embed.replicas`` is how many processes to start.
+    ``gaius.embed.gpus`` is optional. When it is absent this engine places
+    that many replicas on the leftover cards, one each, in order ``(5, 4)``.
     ``gaius.endpoint.thinking=deploy`` on the same activity starts thinking
     on ``gaius.thinking.gpus`` and leaves it serving beside the embedders.
     """
@@ -548,10 +554,10 @@ def model_orders(view: dict[str, dict[str, Any]], project: str = PROJECT) -> lis
         if not deploys:
             continue
         if "embed" in deploys:
-            gpus = assigned_gpus(postures.get(f"{prefix}embed.gpus", ""))
-            if not gpus:
+            parsed = assigned_gpus(postures.get(f"{prefix}embed.gpus", ""))
+            if parsed is None:
                 logger.warning(
-                    "coordination: activity %s embed deploy has no gaius.embed.gpus assignment",
+                    "coordination: activity %s embed.gpus is not a device list",
                     aid,
                 )
                 continue
@@ -565,12 +571,28 @@ def model_orders(view: dict[str, dict[str, Any]], project: str = PROJECT) -> lis
                         aid,
                     )
                     continue
-                if replicas != len(gpus):
+            else:
+                replicas = len(parsed) if parsed else 1
+            if replicas < 1:
+                continue
+            if parsed:
+                gpus = parsed
+                if replica_text and replicas != len(gpus):
                     logger.warning(
                         "coordination: activity %s assigns %s embed GPUs but replicas=%s",
                         aid,
                         len(gpus),
                         replicas,
+                    )
+                    continue
+            else:
+                gpus = LEFTOVER_EMBED_GPUS[:replicas]
+                if len(gpus) < replicas:
+                    logger.warning(
+                        "coordination: activity %s asks for %s embed replicas; %s leftover cards",
+                        aid,
+                        replicas,
+                        len(gpus),
                     )
                     continue
             thinking_gpus: tuple[int, ...] = ()
