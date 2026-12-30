@@ -1046,13 +1046,45 @@ class VLLMController:
             cleaned["CUDAHOSTCXX"] = str(_HOST_GXX)
         return cleaned
 
+    def _clipstral_argv(self, proc: VLLMProcess) -> list[str] | None:
+        """Serve script for Mistral-Multimodal-Embed-1B. vLLM has no architecture for it."""
+        model = proc.model or ""
+        if proc.task != "embed" or "Mistral-Multimodal-Embed-1B" not in model:
+            return None
+        python = f"{self._RECENT_VLLM}/bin/python"
+        script = Path(__file__).resolve().parents[1] / "embeddings" / "clipstral_serve.py"
+        if not os.path.isfile(python) or not script.is_file():
+            raise RuntimeError(
+                "#EP.00000008.NOCLIPSTRAL "
+                f"{model} is not a vLLM architecture. The Clipstral server is missing.\n"
+                f"  python: {python}\n"
+                f"  script: {script}\n"
+                "  That interpreter is the vLLM 0.35 tree; its transformers loads this checkpoint."
+            )
+        return [
+            python,
+            str(script),
+            "--model",
+            model,
+            "--host",
+            "0.0.0.0",
+            "--port",
+            str(proc.port),
+        ]
+
     def default_serve_argv(
         self,
         proc: VLLMProcess,
         ep: "EndpointConfig",
         binary: str,
     ) -> list[str]:
-        """argv for one vLLM serve. Inkling binds loopback and does not offload KV."""
+        """argv for one vLLM serve. Inkling binds loopback and does not offload KV.
+
+        Clipstral is not a vLLM architecture. Its replica is the serve script.
+        """
+        clipstral = self._clipstral_argv(proc)
+        if clipstral is not None:
+            return clipstral
         gpu_mem_util = ep.gpu_memory_utilization if ep.gpu_memory_utilization else self._gpu_memory_util
         dtype = ep.dtype if ep.dtype else self._dtype
         inkling = self._uses_inkling_runtime(proc.model)

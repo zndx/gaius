@@ -866,10 +866,15 @@ class OrchestratorService:
         )
 
     async def _restore_model_order(self, order: Any) -> None:
-        gpus = tuple(getattr(order, "gpus", ()) or ())
-        if gpus and str(getattr(order, "start", "") or "") == "embed":
-            for gpu in gpus:
-                alias = f"embed-{int(gpu)}"
+        if str(getattr(order, "start", "") or "") == "embed":
+            # The order does not name cards. Stop every replica this activity started.
+            names: set[str] = set()
+            if self.config is not None:
+                names.update(name for name in self.config.agents if str(name).startswith("embed-"))
+            names.update(
+                name for name in getattr(self._vllm, "_processes", {}) if str(name).startswith("embed-")
+            )
+            for alias in sorted(names):
                 try:
                     await self.stop_endpoint(alias)
                 except Exception:

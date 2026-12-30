@@ -2,7 +2,7 @@
 
 The CLI and a remote peer both call this module. It does not load weights
 and it does not choose a GPU. The RUNNING activity assigned the devices;
-``OrchestratorService`` started ``vllm serve --task embed`` on them.
+the engine started one Clipstral process on each of them.
 """
 
 from __future__ import annotations

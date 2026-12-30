@@ -103,17 +103,22 @@ def test_stock_argv_uses_the_recent_binary() -> None:
     assert "--task" not in argv
 
 
-def test_embed_argv_is_a_pooling_runner() -> None:
+def test_embed_argv_is_the_clipstral_server() -> None:
+    """vLLM 0.35 rejects mistral_contrastive. The replica is the serve script."""
     ctrl = _controller()
     proc = _proc("mistralai/Mistral-Multimodal-Embed-1B")
     proc.task = "embed"
     proc.agent_alias = "embed-5"
     proc.tensor_parallel = 1
     proc.gpu_ids = [5]
+    proc.port = 8105
     argv = ctrl.default_serve_argv(proc, _endpoint(), ctrl._binary_for(proc.model))
-    assert argv[0] == "/raid/cache/vllm-qwen4/bin/vllm"
-    assert "--runner" in argv and argv[argv.index("--runner") + 1] == "pooling"
+    assert argv[0] == "/raid/cache/vllm-qwen4/bin/python"
+    assert argv[1].endswith("embeddings/clipstral_serve.py")
+    assert argv[argv.index("--port") + 1] == "8105"
+    assert "--runner" not in argv
     assert "--task" not in argv
+    assert "--kv-offloading-size" not in argv
 
 
 def test_inkling_env_keeps_cuda13_and_nix_zlib() -> None:
