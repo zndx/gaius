@@ -130,5 +130,32 @@ def test_mark_book_writes_weights_that_sum_and_names_the_as_of() -> None:
     )
     assert sum(row["bp"] for row in marked["lines"]) == 10_000
     assert "Price as-of 2026-12-01" in marked["body"]
+
+
+def test_a_rejected_outsider_is_not_bought_on_its_drift() -> None:
+    from gaius.engine.services.portfolio.universe import Candidate
+
+    def series(drift: float) -> list[tuple[str, float]]:
+        return [
+            (f"2026-{10 + i // 28:02d}-{(i % 28) + 1:02d}", 10 * ((1 + drift) ** (i + 1)))
+            for i in range(40)
+        ]
+
+    marked = mark_book(
+        prices={"HOT": series(0.01)},
+        candidates=[Candidate(symbol="HOT")],
+        views={
+            "novel": [],
+            "book_views": [],
+            "rejected": [{"symbol": "HOT", "reason": "One congress tag is not a reason to own it."}],
+        },
+        held_bp={},
+        previous_support=(),
+        as_of=date(2026, 12, 1),
+        gaps=[],
+    )
+    by_sym = {row["symbol"]: row["bp"] for row in marked["lines"]}
+    assert by_sym["HOT"] == 0
+    assert by_sym["CASH"] == 10_000
     assert "10000" in marked["body"]
     assert marked["title"]

@@ -95,10 +95,20 @@ def mark_book(
     mu_c, sigma_c = with_cash(mu, sigma)
     names = symbols + [CASH]
     novel_syms = {v["symbol"] for v in views.get("novel") or []}
-    caps = np.array(
-        [NOVEL_CAP if s in novel_syms else (1.0 if s == CASH else NAME_CAP) for s in names],
-        dtype=float,
-    )
+    rejected = {r["symbol"] for r in views.get("rejected") or []}
+    caps_list: list[float] = []
+    for sym in names:
+        if sym == CASH:
+            caps_list.append(1.0)
+        elif sym in rejected and held_bp.get(sym, 0) <= 0:
+            # The agent faced this outsider and declined it. The historical
+            # mean must not buy what the card says was not added.
+            caps_list.append(0.0)
+        elif sym in novel_syms:
+            caps_list.append(NOVEL_CAP)
+        else:
+            caps_list.append(NAME_CAP)
+    caps = np.array(caps_list, dtype=float)
     w0 = _start_weights(names, held_bp)
     chosen, decision, band = optimize(mu_c, sigma_c, w0, caps)
     lines = to_basis_points(chosen, names)
