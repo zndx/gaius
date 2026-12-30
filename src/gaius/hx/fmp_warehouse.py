@@ -500,28 +500,34 @@ def _result(name: str, n: int, **extra: Any) -> dict[str, Any]:
     }
 
 
-async def _ensure_day_partitions(conn: Any, hour: int) -> None:
+async def _ensure_day_partitions(conn: Any, hour: int, table: str) -> None:
+    """Add the day range on the table being inserted.
+
+    Impala DDL is not required for a kudu_scan insert when
+    ``signals_kudu_create`` already ranged the tablets. A missing Impala
+    name must not block the other FMP tables.
+    """
     from gaius.engine.services.warehouse_ingest import HOURS_PER_DAY, day_floor
 
     day0 = day_floor(hour)
-    for tbl in KUDU_TABLES.values():
-        for d in (day0, day0 + HOURS_PER_DAY):
-            add = (
-                f"ALTER TABLE signals_dataproducts.{tbl} "
-                f"ADD RANGE PARTITION {d} <= VALUES < {d + HOURS_PER_DAY}"
-            )
-            try:
-                await conn.fetchval("SELECT impala_fdw_exec($1, $2)", "impala_kudu_srv", add)
-            except Exception as e:
-                msg = " ".join(str(e).split()).lower()
-                if "already" not in msg and "overlap" not in msg:
-                    raise RuntimeError(
-                        f"{GURU} ADD RANGE PARTITION {tbl} failed: {e}\n"
-                        "  Create via signals_kudu_create (libkudu_client), "
-                        "register catalog_tables, then "
-                        "gaius scripts/warehouse/fmp-fdw.sql. "
-                        "Do not Python-impyla HS2 CREATE."
-                    ) from e
+    for d in (day0, day0 + HOURS_PER_DAY):
+        add = (
+            f"ALTER TABLE signals_dataproducts.{table} "
+            f"ADD RANGE PARTITION {d} <= VALUES < {d + HOURS_PER_DAY}"
+        )
+        try:
+            await conn.fetchval("SELECT impala_fdw_exec($1, $2)", "impala_kudu_srv", add)
+        except Exception as e:
+            msg = " ".join(str(e).split()).lower()
+            if any(tok in msg for tok in ("already", "overlap", "could not resolve")):
+                continue
+            raise RuntimeError(
+                f"{GURU} ADD RANGE PARTITION {table} failed: {e}\n"
+                "  Create via signals_kudu_create (libkudu_client), "
+                "register catalog_tables, then "
+                "gaius scripts/warehouse/fmp-fdw.sql. "
+                "Do not Python-impyla HS2 CREATE."
+            ) from e
 
 
 async def land_kudu_async(name: str, rows: list[dict[str, Any]], *, conn: Any | None = None) -> dict[str, Any]:
@@ -543,7 +549,7 @@ async def land_kudu_async(name: str, rows: list[dict[str, Any]], *, conn: Any | 
                 "Do not write meta.* on :3100."
             ) from e
     try:
-        await _ensure_day_partitions(conn, int(payload[0][0]))
+        await _ensure_day_partitions(conn, int(payload[0][0]), KUDU_TABLES[name])
         await conn.executemany(sql, payload)
     except Exception as e:
         raise RuntimeError(
