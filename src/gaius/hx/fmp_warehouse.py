@@ -380,10 +380,9 @@ def ensure_table(catalog: Any, name: str) -> Any:
     try:
         return catalog.load_table(table_id)
     except Exception:
-        try:
-            catalog.create_namespace(NAMESPACE)
-        except Exception:
-            pass
+        from gaius.hx.catalog import _ensure_namespace
+
+        _ensure_namespace(catalog, NAMESPACE)
         return catalog.create_table(table_id, schema=SCHEMAS[name]())
 
 
