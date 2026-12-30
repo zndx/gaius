@@ -17,9 +17,17 @@ import grpc
 from grpc import aio
 
 from gaius.engine.capabilities import operating_profile
+from gaius.engine.embeddings.clipstral import EMBEDDING_DIM, FRAMES_PER_CLIP, MODEL_ID
 from gaius.engine.inference_trace import record_generation, traceparent_of
 from gaius.engine.generated.zndx.inference.v1 import inference_pb2 as ipb
 from gaius.engine.generated.zndx.inference.v1 import inference_pb2_grpc as ipb_grpc
+
+_PNG = b"\x89PNG\r\n\x1a\n"
+_FRAME_CONTRACT = (
+    f"embed input is frames BYTES[{FRAMES_PER_CLIP}], each element one image/png. "
+    f"Output is embedding FP32[{EMBEDDING_DIM}]. "
+    "A video BYTES[1] completion request is not this contract."
+)
 
 _HEALTHY = frozenset({"healthy", "running", "ready"})
 
@@ -133,6 +141,94 @@ def _healthy(ep: dict[str, Any] | None) -> bool:
     return str(ep.get("status") or "").lower() in _HEALTHY
 
 
+def serves_clipstral(services: Any, name: str, found: tuple[str, dict[str, Any]]) -> bool:
+    """True when this call is the 16-frame embedder, not a completion."""
+    alias, ep = found
+    asked = (name or "").strip()
+    if asked in {"embed", MODEL_ID}:
+        return True
+    if str(ep.get("model") or "") == MODEL_ID or str(alias).startswith("embed-"):
+        return True
+    config = getattr(services, "config", None)
+    agents = getattr(config, "agents", {}) if config is not None else {}
+    agent = agents.get(alias)
+    caps = list(getattr(agent, "capabilities", []) or [])
+    caps.extend(str(item) for item in (ep.get("capabilities") or []))
+    return "embed" in caps
+
+
+def clipstral_metadata(name: str) -> ipb.ModelMetadataResponse:
+    """The only embed contract: sixteen PNG frames, one 1024-float vector."""
+    tensor = ipb.ModelMetadataResponse.TensorMetadata
+    response = ipb.ModelMetadataResponse(
+        name=name,
+        versions=["v1"],
+        platform="clipstral",
+        inputs=[tensor(name="frames", datatype="BYTES", shape=[FRAMES_PER_CLIP])],
+        outputs=[tensor(name="embedding", datatype="FP32", shape=[EMBEDDING_DIM])],
+    )
+    response.properties["encoding"] = "image/png"
+    response.properties["frames"] = str(FRAMES_PER_CLIP)
+    response.properties["embedding_dim"] = str(EMBEDDING_DIM)
+    return response
+
+
+def generative_metadata(name: str) -> ipb.ModelMetadataResponse:
+    tensor = ipb.ModelMetadataResponse.TensorMetadata
+    return ipb.ModelMetadataResponse(
+        name=name,
+        versions=["v1"],
+        platform="vllm",
+        inputs=[
+            tensor(name="prompt", datatype="BYTES", shape=[1]),
+            tensor(name="messages", datatype="BYTES", shape=[1]),
+            tensor(name="video", datatype="BYTES", shape=[1]),
+        ],
+        outputs=[tensor(name="completion", datatype="BYTES", shape=[1])],
+    )
+
+
+def frame_blobs(request) -> list[bytes]:
+    """PNG payloads from the ``frames`` tensor. Other tensors are not a window."""
+    blobs: list[bytes] = []
+    for tensor in getattr(request, "inputs", []) or []:
+        if getattr(tensor, "name", "") != "frames":
+            continue
+        contents = getattr(tensor, "contents", None)
+        raw = getattr(contents, "bytes_contents", None) if contents is not None else None
+        blobs.extend(bytes(item) for item in (raw or []))
+    return blobs
+
+
+def require_png_window(frames: list[bytes]) -> None:
+    if len(frames) == FRAMES_PER_CLIP and all(blob.startswith(_PNG) for blob in frames):
+        return
+    raise _FrameContract(f"{_FRAME_CONTRACT} Got {len(frames)} element(s).")
+
+
+def embedding_response(
+    *,
+    capability: str,
+    request_id: str,
+    model: str,
+    vector: list[float],
+) -> ipb.ModelInferResponse:
+    if len(vector) != EMBEDDING_DIM:
+        raise _FrameContract(
+            f"embed returned {len(vector)} floats, expected FP32[{EMBEDDING_DIM}]."
+        )
+    response = ipb.ModelInferResponse(model_name=capability, id=request_id)
+    out = response.outputs.add()
+    out.name = "embedding"
+    out.datatype = "FP32"
+    out.shape.append(EMBEDDING_DIM)
+    out.contents.fp32_contents.extend(float(item) for item in vector)
+    response.parameters["capability"].string_param = capability
+    response.parameters["model"].string_param = model
+    response.parameters["finish_reason"].string_param = "stop"
+    return response
+
+
 def _bytes_tensor(response: ipb.ModelInferResponse, name: str, text: str) -> None:
     out = response.outputs.add()
     out.name = name
@@ -220,18 +316,10 @@ class ZndxInferenceServicer(ipb_grpc.InferenceServicer):
                 grpc.StatusCode.NOT_FOUND,
                 f"capability {request.name or '?'} is not a healthy model endpoint",
             )
-        tensor = ipb.ModelMetadataResponse.TensorMetadata
-        return ipb.ModelMetadataResponse(
-            name=request.name,
-            versions=["v1"],
-            platform="vllm",
-            inputs=[
-                tensor(name="prompt", datatype="BYTES", shape=[1]),
-                tensor(name="messages", datatype="BYTES", shape=[1]),
-                tensor(name="video", datatype="BYTES", shape=[1]),
-            ],
-            outputs=[tensor(name="completion", datatype="BYTES", shape=[1])],
-        )
+        alias, ep = found
+        if serves_clipstral(self._services, request.name, (alias, ep)):
+            return clipstral_metadata(request.name)
+        return generative_metadata(request.name)
 
     async def ModelInfer(self, request, context):
         name = (request.model_name or "").strip()
@@ -242,8 +330,16 @@ class ZndxInferenceServicer(ipb_grpc.InferenceServicer):
                 f"capability {name or '?'} is not ready",
             )
         last = None
-        async for frame in self._generate(request, cancel=None, parent=traceparent_of(context)):
-            last = frame
+        try:
+            async for frame in self._generate(request, cancel=None, parent=traceparent_of(context)):
+                last = frame
+        except _FrameContract as exc:
+            await context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
+        except _Precondition as exc:
+            await context.abort(
+                grpc.StatusCode.FAILED_PRECONDITION,
+                f"capability {exc.capability} is not ready",
+            )
         return last
 
     async def ModelStreamInfer(self, request_iterator, context):
@@ -272,6 +368,8 @@ class ZndxInferenceServicer(ipb_grpc.InferenceServicer):
                     request, cancel=None, parent=traceparent_of(context)
                 ):
                     yield frame
+            except _FrameContract as exc:
+                await context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
             except _Precondition as exc:
                 await context.abort(
                     grpc.StatusCode.FAILED_PRECONDITION,
@@ -310,6 +408,30 @@ class ZndxInferenceServicer(ipb_grpc.InferenceServicer):
                 )
                 raise _Precondition(name or "?")
             alias, ep = found
+            if serves_clipstral(self._services, name, found):
+                frames = frame_blobs(request)
+                require_png_window(frames)
+                video_bytes = sum(len(blob) for blob in frames)
+                video_mime = "image/png"
+                model = str(ep.get("model") or MODEL_ID)
+                yield _frame(
+                    capability=name,
+                    request_id=request.id,
+                    tensor="progress",
+                    text=json.dumps({"phase": "generating", "detail": "frames"}),
+                    model=model,
+                )
+                from gaius.engine.video import embed_frames
+
+                vector = await asyncio.to_thread(embed_frames, frames)
+                finish = "stop"
+                yield embedding_response(
+                    capability=name,
+                    request_id=request.id,
+                    model=model,
+                    vector=vector,
+                )
+                return
             profile = operating_profile(name)
             model = str(ep.get("model") or "")
             invocation["temperature"] = 0.2
@@ -448,3 +570,7 @@ class _Precondition(Exception):
     def __init__(self, capability: str) -> None:
         super().__init__(capability)
         self.capability = capability
+
+
+class _FrameContract(Exception):
+    """The embed call did not carry sixteen PNG frames."""
