@@ -234,14 +234,21 @@ def _get_s3_properties(config: HxConfig) -> dict:
 
 def _ensure_namespace(catalog: Catalog, namespace: str) -> None:
     """Ensure the namespace exists (nested Polarisfork namespaces included)."""
+    from pyiceberg.exceptions import NamespaceAlreadyExistsError
+
     parts = tuple(p for p in namespace.split(".") if p)
     listed = set(catalog.list_namespaces())
     for i in range(1, len(parts) + 1):
         ns = parts[:i]
         if ns in listed or (ns,) in listed:
             continue
+        # list_namespaces() is the top level. A child that already exists
+        # is not in that set, and creating it again is a conflict.
         logger.info("Creating Polarisfork namespace %s", ".".join(ns))
-        catalog.create_namespace(ns)
+        try:
+            catalog.create_namespace(ns)
+        except NamespaceAlreadyExistsError:
+            logger.info("Polarisfork namespace %s already exists", ".".join(ns))
         listed.add(ns)
 
 

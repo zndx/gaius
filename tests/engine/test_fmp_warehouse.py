@@ -166,3 +166,18 @@ def test_resolve_metabase_target_fail_closed(monkeypatch):
                 }
             ]
         )
+
+
+def test_an_existing_nested_namespace_is_not_an_error() -> None:
+    from pyiceberg.exceptions import NamespaceAlreadyExistsError
+
+    from gaius.hx.catalog import _ensure_namespace
+
+    class Catalog:
+        def list_namespaces(self):
+            return [("gaius",)]
+
+        def create_namespace(self, ns):
+            raise NamespaceAlreadyExistsError("gaius.fmp exists")
+
+    _ensure_namespace(Catalog(), "gaius.fmp")
