@@ -104,19 +104,14 @@ def test_apply_model_order_starts_by_alias_and_gpu_ids() -> None:
     assert host._evicted_endpoints == {"thinking"}
 
 
-def test_embed_replicas_without_a_device_list_use_the_leftover_cards() -> None:
-    view = {
-        "act-embed": {
-            "state": "running",
-            "postures": {
-                "gaius.endpoint.thinking": "hold-uptime",
-                "gaius.endpoint.embed": "deploy",
-                "gaius.embed.model": "mistralai/Mistral-Multimodal-Embed-1B",
-                "gaius.embed.replicas": "2",
-            },
-        }
+def test_embed_replicas_are_a_count_and_do_not_name_devices() -> None:
+    postures = {
+        "gaius.endpoint.thinking": "hold-uptime",
+        "gaius.endpoint.embed": "deploy",
+        "gaius.embed.model": "mistralai/Mistral-Multimodal-Embed-1B",
+        "gaius.embed.replicas": "2",
     }
-    assert model_orders(view) == [
+    expected = [
         ModelOrder(
             activity_id="act-embed",
             stop=(),
@@ -125,36 +120,13 @@ def test_embed_replicas_without_a_device_list_use_the_leftover_cards() -> None:
             precision="",
             tensor_parallel=1,
             replicas=2,
-            gpus=(5, 4),
+            gpus=(),
         )
     ]
-
-
-def test_embed_deploy_uses_the_activity_assignment_and_keeps_thinking() -> None:
-    view = {
-        "act-embed": {
-            "state": "running",
-            "postures": {
-                "gaius.endpoint.thinking": "hold-uptime",
-                "gaius.endpoint.embed": "deploy",
-                "gaius.embed.model": "mistralai/Mistral-Multimodal-Embed-1B",
-                "gaius.embed.replicas": "2",
-                "gaius.embed.gpus": "4,5",
-            },
-        }
-    }
-    assert model_orders(view) == [
-        ModelOrder(
-            activity_id="act-embed",
-            stop=(),
-            start="embed",
-            model="mistralai/Mistral-Multimodal-Embed-1B",
-            precision="",
-            tensor_parallel=1,
-            replicas=2,
-            gpus=(4, 5),
-        )
-    ]
+    assert model_orders({"act-embed": {"state": "running", "postures": postures}}) == expected
+    named = dict(postures)
+    named["gaius.embed.gpus"] = "4,5"
+    assert model_orders({"act-embed": {"state": "running", "postures": named}}) == expected
 
 
 def test_video_activity_deploys_thinking_beside_two_embedders() -> None:
@@ -180,14 +152,22 @@ def test_video_activity_deploys_thinking_beside_two_embedders() -> None:
             precision="",
             tensor_parallel=1,
             replicas=2,
-            gpus=(4, 5),
-            thinking_gpus=(0, 1, 2, 3),
+            gpus=(),
+            start_thinking=True,
         )
     ]
 
 
 def _occ(gpu: int, workload: str, command: str, memory: int = 8000) -> SimpleNamespace:
     return SimpleNamespace(gpu=gpu, workload=workload, command=command, memory_mib=memory, pid=1000 + gpu)
+
+
+def test_the_engine_assigns_leftover_cards_and_skips_an_imperative_holder() -> None:
+    from gaius.engine.services.coordination import assign_embed_gpus
+
+    moshi = _occ(5, "resident-9", "/home/rch/.cargo/bin/moshi-server worker")
+    assert assign_embed_gpus(2, []) == (5, 4)
+    assert assign_embed_gpus(2, [moshi]) == (4,)
 
 
 def test_a_free_leftover_card_is_taken() -> None:

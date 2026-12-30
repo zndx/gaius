@@ -307,8 +307,8 @@ class ModelOrder:
     """One Signals-mediated model change.
 
     A vision swap stops ``stop`` and starts one tensor-parallel endpoint.
-    An embed deploy leaves ``stop`` empty, keeps a held endpoint, and
-    starts one process per card in ``gpus``.
+    An embed deploy names the model and a replica count. This engine
+    assigns the cards when it applies the order.
     """
 
     activity_id: str
@@ -319,9 +319,8 @@ class ModelOrder:
     tensor_parallel: int
     replicas: int = 1
     gpus: tuple[int, ...] = ()
-    # Thinking stays up on these devices while the embed replicas run.
-    # Empty means the activity did not ask to start thinking.
     thinking_gpus: tuple[int, ...] = ()
+    start_thinking: bool = False
 
 
 def imperative_leftover_held() -> bool:
@@ -351,6 +350,26 @@ def holder_disposition(command: str, workload: str) -> str:
     if "vllm" in text and "embed" not in text:
         return "imperative"
     return "declarative"
+
+
+def assign_embed_gpus(replicas: int, occupants: list[Any]) -> tuple[int, ...]:
+    """Cards for ``replicas`` embed processes.
+
+    The standing layout pins thinking to 0–3. Light work takes the leftover
+    pair, highest index first, which is the same order ``ResourceManager``
+    uses for a 1-GPU alias. A card held by another imperative workload is
+    skipped. A declarative holder is chosen so the caller can stop it.
+    """
+    from gaius.engine.resources.manager import LEFTOVER_GPUS
+
+    chosen: list[int] = []
+    for gpu in reversed(LEFTOVER_GPUS):
+        if len(chosen) >= replicas:
+            break
+        if embed_card_decision(int(gpu), occupants) == "wait":
+            continue
+        chosen.append(int(gpu))
+    return tuple(chosen)
 
 
 def embed_card_decision(gpu: int, occupants: list[Any]) -> str:
@@ -492,14 +511,16 @@ def deployment_required(
 
 
 def embed_order_ready(order: ModelOrder, endpoints: dict[str, Any]) -> bool:
-    """True when every replica this embed order asked for is up."""
+    """True when the engine has as many healthy embed replicas as the order asked for."""
     if order.start != "embed":
         return True
-    for gpu in order.gpus:
-        status = str((endpoints.get(f"embed-{int(gpu)}") or {}).get("status") or "").lower()
-        if status not in _EMBED_READY:
-            return False
-    return True
+    healthy = 0
+    for alias, ep in endpoints.items():
+        if not str(alias).startswith("embed-"):
+            continue
+        if str((ep or {}).get("status") or "").lower() in _EMBED_READY:
+            healthy += 1
+    return healthy >= max(1, int(order.replicas or 1))
 
 
 # Cards left beside thinking on 0–3. Used only when the activity does not
@@ -528,11 +549,11 @@ def model_orders(view: dict[str, dict[str, Any]], project: str = PROJECT) -> lis
     is the AgentRTC vision swap. NVFP4 is ignored. Tensor parallel is 2 or 4.
 
     ``gaius.endpoint.embed=deploy`` is read from a RUNNING activity, not from
-    a catalogue row. ``gaius.embed.replicas`` is how many processes to start.
-    ``gaius.embed.gpus`` is optional. When it is absent this engine places
-    that many replicas on the leftover cards, one each, in order ``(5, 4)``.
-    ``gaius.endpoint.thinking=deploy`` on the same activity starts thinking
-    on ``gaius.thinking.gpus`` and leaves it serving beside the embedders.
+    a catalogue row. The activity names the model and ``gaius.embed.replicas``.
+    It does not name devices. This engine assigns one leftover card per
+    replica, skipping a card an imperative session already holds.
+    ``gaius.endpoint.thinking=deploy`` starts thinking through the standing
+    pin (GPUs 0–3). Device lists on the activity are ignored.
     """
     prefix = f"{project}."
     endpoint = prefix + "endpoint."
@@ -554,13 +575,6 @@ def model_orders(view: dict[str, dict[str, Any]], project: str = PROJECT) -> lis
         if not deploys:
             continue
         if "embed" in deploys:
-            parsed = assigned_gpus(postures.get(f"{prefix}embed.gpus", ""))
-            if parsed is None:
-                logger.warning(
-                    "coordination: activity %s embed.gpus is not a device list",
-                    aid,
-                )
-                continue
             replica_text = postures.get(f"{prefix}embed.replicas", "").strip()
             if replica_text:
                 try:
@@ -572,44 +586,9 @@ def model_orders(view: dict[str, dict[str, Any]], project: str = PROJECT) -> lis
                     )
                     continue
             else:
-                replicas = len(parsed) if parsed else 1
+                replicas = 1
             if replicas < 1:
                 continue
-            if parsed:
-                gpus = parsed
-                if replica_text and replicas != len(gpus):
-                    logger.warning(
-                        "coordination: activity %s assigns %s embed GPUs but replicas=%s",
-                        aid,
-                        len(gpus),
-                        replicas,
-                    )
-                    continue
-            else:
-                gpus = LEFTOVER_EMBED_GPUS[:replicas]
-                if len(gpus) < replicas:
-                    logger.warning(
-                        "coordination: activity %s asks for %s embed replicas; %s leftover cards",
-                        aid,
-                        replicas,
-                        len(gpus),
-                    )
-                    continue
-            thinking_gpus: tuple[int, ...] = ()
-            if "thinking" in deploys:
-                thinking_gpus = assigned_gpus(postures.get(f"{prefix}thinking.gpus", "")) or ()
-                if not thinking_gpus:
-                    logger.warning(
-                        "coordination: activity %s thinking deploy has no gaius.thinking.gpus assignment",
-                        aid,
-                    )
-                    continue
-                if set(thinking_gpus) & set(gpus):
-                    logger.warning(
-                        "coordination: activity %s assigns a GPU to both thinking and embed",
-                        aid,
-                    )
-                    continue
             model = postures.get(f"{prefix}embed.model", "").strip()
             if not model:
                 logger.warning(
@@ -625,9 +604,9 @@ def model_orders(view: dict[str, dict[str, Any]], project: str = PROJECT) -> lis
                     model=model,
                     precision="",
                     tensor_parallel=1,
-                    replicas=len(gpus),
-                    gpus=gpus,
-                    thinking_gpus=thinking_gpus,
+                    replicas=replicas,
+                    gpus=(),
+                    start_thinking="thinking" in deploys,
                 )
             )
             continue

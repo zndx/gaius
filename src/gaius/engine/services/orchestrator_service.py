@@ -750,14 +750,12 @@ class OrchestratorService:
         start = str(getattr(order, "start", "") or "")
         if not start:
             return
-        gpus = tuple(getattr(order, "gpus", ()) or ())
-        if gpus and str(getattr(order, "start", "") or "") == "embed":
-            thinking_gpus = tuple(getattr(order, "thinking_gpus", ()) or ())
-            if thinking_gpus:
+        if str(getattr(order, "start", "") or "") == "embed":
+            if getattr(order, "start_thinking", False):
                 try:
-                    await self.start_endpoint("thinking", gpu_ids=list(thinking_gpus))
+                    await self.start_endpoint("thinking")
                 except Exception:
-                    logger.exception("start thinking on %s failed", thinking_gpus)
+                    logger.exception("start thinking beside embed failed")
             await self._apply_embed_order(order)
             return
         tp = int(getattr(order, "tensor_parallel", 0) or 0)
@@ -786,9 +784,10 @@ class OrchestratorService:
             cfg.endpoint.tensor_parallel = tensor_parallel
 
     async def _apply_embed_order(self, order: Any) -> None:
-        """One vLLM embed server per GPU the activity assigned."""
+        """One vLLM embed server per replica. This engine picks the cards."""
         from gaius.engine.resources.gpu_occupancy import list_occupants
         from gaius.engine.services.coordination import (
+            assign_embed_gpus,
             embed_card_decision,
             set_imperative_leftover,
         )
@@ -796,7 +795,8 @@ class OrchestratorService:
         set_imperative_leftover(True)
         model = str(getattr(order, "model", "") or "")
         occupants = await asyncio.to_thread(list_occupants)
-        for gpu in tuple(getattr(order, "gpus", ()) or ()):
+        replicas = int(getattr(order, "replicas", 1) or 1)
+        for gpu in assign_embed_gpus(replicas, occupants):
             decision = embed_card_decision(int(gpu), occupants)
             if decision == "wait":
                 logger.info(
