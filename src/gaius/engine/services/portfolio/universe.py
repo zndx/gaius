@@ -1,10 +1,9 @@
-"""Who is in the book this cycle.
+"""Ranked subset of names that already carry a symbol field.
 
-The watchlist file is not an input. A name enters because the FMP tape
-or a cognition row cited it, or because the current book already holds
-it. New names are ordered by how many distinct event kinds mention them,
-so a single headline does not outrank a name the landscape keeps
-returning to.
+The portfolio cycle does not use this cut. It reads the aperture, which
+keeps a symbol when a buffer passage or a knowledge-base note contains
+the ticker. ``landscape`` remains for a caller that already extracted
+symbols and wants them ordered by event breadth.
 """
 
 from __future__ import annotations

@@ -78,7 +78,7 @@ def render_card(
         lines.append(f"- {sym}: {share:.1%}")
     lines.append("")
     if novel:
-        lines.append("Novel lines, each tied to a tape or cognition origin:")
+        lines.append("Novel lines, each tied to a cited passage:")
         for view in novel:
             got = _target_bp(target, view["symbol"])
             lines.append(

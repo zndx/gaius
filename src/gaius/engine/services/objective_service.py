@@ -275,7 +275,8 @@ OBJECTIVES: dict[str, ObjectiveSpec] = {
         description=(
             "The Agenda card states a paper book: integer basis points "
             "summing to 10000, a price as-of, and the cost band. Names "
-            "come from the tape and cognition, not from a fixed watchlist."
+            "come from buffer passages and knowledge-base notes the "
+            "aperture re-reads, including compacted FMP prose."
         ),
         verifier="verify_portfolio_book",
         params={"max_age_hours": 36},

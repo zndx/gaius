@@ -1,9 +1,11 @@
-"""One portfolio cycle over the live tape and the recent cognition rows.
+"""One portfolio cycle over the aperture.
 
-The watchlist file is not read. Names come from the prospects buffer and
-from the book already held. Thinking has to face every outsider the tape
-surfaced: endorse one with a cited origin, or reject one in writing.
-The optimizer then marks a paper book. The Agenda card is that book.
+The watchlist file is not read. Thinking reads passages from every
+buffer, including rows compaction has closed, and from the knowledge
+base. A symbol is allowed when the cited passage contains the ticker.
+The optimizer then marks a paper book. The Agenda card is that book,
+and the same reading is written back to the knowledge base so the next
+cycle can see it.
 """
 
 from __future__ import annotations
@@ -15,6 +17,21 @@ from typing import Any, Awaitable, Callable
 import numpy as np
 
 from gaius.core.budgets import REASONING_MAX_TOKENS
+from gaius.engine.services.agenda_notes import kb_root_from_env
+from gaius.engine.services.buffer_store import BUFFERS
+from gaius.engine.services.portfolio.aperture import (
+    NOVEL_PRICE_LIMIT,
+    PASSAGE_SQL,
+    buffer_passage,
+    carried_symbols,
+    choose_passages,
+    read_kb_passages,
+    render_dossier,
+    render_landscape,
+    share_calendar,
+    thought_passage,
+    write_dossier,
+)
 from gaius.engine.services.portfolio.optimize import (
     CASH,
     NAME_CAP,
@@ -28,7 +45,7 @@ from gaius.engine.services.portfolio.optimize import (
     with_cash,
 )
 from gaius.engine.services.portfolio.surface import in_well, render_card, support_of
-from gaius.engine.services.portfolio.universe import landscape, outsiders
+from gaius.engine.services.portfolio.universe import Candidate, outsiders
 from gaius.engine.services.portfolio.views import apply_views, parse_views
 
 GURU_PRICE = (
@@ -49,20 +66,26 @@ CREATE TABLE IF NOT EXISTS portfolio_books (
 )
 """
 
-PROMPT = """You allocate attention across a paper book. The names below are the
-only names you may mention. Some are already held. The others surfaced on
-the FMP tape or in a cognition row and are not held.
+PROMPT = """You allocate a paper book across the financial and technology
+landscape. You may name a symbol only when the passage you cite contains
+it as $TICKER, as an exchange-qualified ticker such as NYSE: JPM,
+or on a symbol: line in the passage header.
+Held names are marked below. Every other symbol a passage names is an
+outsider, including one that was not on the book the last time it was
+marked and one that did not exist then.
 
-For every outsider, either endorse it or reject it. An endorsement needs
-a thesis that adds a reason the headline does not already state, a cited
-origin id from the list, a confidence from 0 to 1, and an annual excess
+For a name you do not hold, either endorse it or reject it. An endorsement
+needs a thesis that adds a reason the passage does not already state, the
+origin id of that passage, a confidence from 0 to 1, and an annual excess
 return relative to that name's own history (between -0.5 and 0.5).
-Do not rename a held name as novel. Do not invent a symbol.
+Do not rename a held name as novel. Do not invent a symbol the passages
+do not contain. If you endorse none, reject at least one outsider in a
+sentence of twenty characters or more.
 
 Reply with one JSON object and nothing else:
-{{"novel":[{{"symbol":"","excess_annual":0.0,"confidence":0.0,"origin":"","thesis":""}}],
- "book_views":[{{"symbol":"","excess_annual":0.0,"confidence":0.0,"origin":"","thesis":""}}],
- "rejected":[{{"symbol":"","reason":""}}]}}
+{"novel":[{"symbol":"","excess_annual":0.0,"confidence":0.0,"origin":"","thesis":""}],
+ "book_views":[{"symbol":"","excess_annual":0.0,"confidence":0.0,"origin":"","thesis":""}],
+ "rejected":[{"symbol":"","reason":""}]}
 
 Landscape:
 {landscape}
@@ -175,29 +198,22 @@ async def run_portfolio_cycle(
     fetch_prices: Callable[[list[str]], Awaitable[dict[str, list[tuple[str, float]]]]] | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Read the tape, ask thinking, mark the book, write the Agenda card."""
+    """Read the aperture, ask thinking, mark the book, write the Agenda card."""
     now = now or datetime.now(timezone.utc)
+    since = now - timedelta(days=45)
+    mid = now - timedelta(days=7)
     async with pool.acquire() as conn:
         await conn.execute(ENSURE_SQL)
-        rows = await conn.fetch(
-            """
-            SELECT id::text AS id, metadata, left(content, 240) AS content, created_at
-              FROM buffer_entries
-             WHERE buffer = 'prospects'
-               AND compacted_at IS NULL
-               AND created_at > NOW() - INTERVAL '7 days'
-             ORDER BY created_at DESC
-             LIMIT 200
-            """
-        )
+        rows = await conn.fetch(PASSAGE_SQL, list(BUFFERS), since, mid)
         thoughts = await conn.fetch(
             """
-            SELECT id::text AS id, left(content, 400) AS content, created_at
+            SELECT id::text AS id, left(content, 6000) AS content, created_at
               FROM cognition_thoughts
-             WHERE created_at > NOW() - INTERVAL '7 days'
+             WHERE created_at > $1
              ORDER BY created_at DESC
-             LIMIT 12
-            """
+             LIMIT 40
+            """,
+            since,
         )
         latest = await conn.fetchrow(
             """
@@ -208,52 +224,77 @@ async def run_portfolio_cycle(
              LIMIT 1
             """
         )
-    tape = [_row(r) for r in rows]
-    thought_rows = [
-        {"origin": f"thought:{r['id']}", "text": r["content"] or "", "created_at": r["created_at"]}
-        for r in thoughts
-    ]
+    seen: set[str] = set()
+    buffer_passages = []
+    for record in rows:
+        if record["id"] in seen:
+            continue
+        seen.add(record["id"])
+        buffer_passages.append(buffer_passage(dict(record)))
+    for record in thoughts:
+        buffer_passages.append(thought_passage(dict(record)))
+    root = kb_root_from_env()
+    kb_passages = read_kb_passages(root, now)
+    chosen = choose_passages(buffer_passages, kb_passages, now=now)
     held_bp, previous = _held(latest)
-    cands = landscape(
-        tape,
-        held=set(held_bp) - {CASH},
-        thoughts=thought_rows,
-    )
-    if not cands:
+    held = set(held_bp) - {CASH}
+    if not chosen and not held:
         raise RuntimeError(
-            f"{GURU_PRICE}\n  the prospects buffer and the book named nobody in 7 days"
+            f"{GURU_PRICE}\n  the aperture and the book named nobody"
         )
-    symbols = [c.symbol for c in cands]
-    prices = await (fetch_prices or _fmp_prices)(symbols)
-    priced = [c for c in cands if len(prices.get(c.symbol) or []) >= 21]
-    gaps = [c.symbol for c in cands if c not in priced and c.symbol not in held_bp]
-    origin_titles: dict[str, str] = {}
-    allowed: set[str] = set()
-    for row in tape:
-        if row["origin"]:
-            allowed.add(row["origin"])
-            origin_titles[row["origin"]] = row["title"]
-    for thought in thought_rows:
-        allowed.add(thought["origin"])
-    prompt = PROMPT.format(landscape=_prompt_block(priced, thought_rows, held_bp))
+    origin_texts = {passage.origin: passage.shown for passage in chosen}
+    prompt = PROMPT.replace(
+        "{landscape}",
+        render_landscape(chosen, held, [s for s in _carried(chosen, held) if s not in held]),
+        1,
+    )
     text = await (complete or _thinking)(prompt)
     parsed = parse_views(
         text,
-        allowed_origins=allowed,
-        universe={c.symbol for c in priced},
-        held=set(held_bp) - {CASH},
-        origin_titles=origin_titles,
-        outsiders=outsiders(priced, set(held_bp) - {CASH}),
+        allowed_origins=set(origin_texts),
+        universe=set(held),
+        held=set(held),
+        origin_titles={origin: shown[:240] for origin, shown in origin_texts.items()},
+        outsiders=[s for s in _carried(chosen, held) if s not in held],
+        origin_texts=origin_texts,
     )
-    as_of = _as_of(prices)
+    rejected = {row["symbol"] for row in parsed["rejected"]}
+    novel = [view for view in parsed["novel"] if view["symbol"] not in rejected]
+    novel.sort(key=lambda view: (-float(view["confidence"]), view["symbol"]))
+    sleeve = novel[:NOVEL_PRICE_LIMIT]
+    overflow = [view["symbol"] for view in novel[NOVEL_PRICE_LIMIT:]]
+    parsed = {**parsed, "novel": sleeve}
+    to_price = list(held) + [view["symbol"] for view in sleeve]
+    prices = await (fetch_prices or _fmp_prices)(to_price) if to_price else {}
+    kept, gaps = share_calendar(
+        prices, list(held), [view["symbol"] for view in sleeve]
+    )
+    gaps = [*gaps, *overflow]
+    parsed["novel"] = [view for view in sleeve if view["symbol"] in kept]
+    prices = {symbol: bars for symbol, bars in prices.items() if symbol in set(kept)}
+    memory = [*buffer_passages, *kb_passages]
+    _write_reading(root, now, chosen, held, parsed, gaps, memory=memory)
+    if not kept:
+        raise RuntimeError(f"{GURU_PRICE}\n  no held or endorsed name could be priced")
+    cands = [_candidate(symbol, chosen) for symbol in kept]
+    priced = {
+        symbol: prices[symbol]
+        for symbol in kept
+        if len(prices.get(symbol) or []) >= 1
+    }
+    as_of = _as_of(priced)
     marked = mark_book(
         prices=prices,
-        candidates=priced,
+        candidates=cands,
         views=parsed,
         held_bp=held_bp,
         previous_support=previous,
         as_of=as_of,
         gaps=gaps,
+    )
+    _write_reading(
+        root, now, chosen, held, parsed, gaps, memory=memory,
+        decision=marked["decision"], as_of=marked["as_of"],
     )
     warehouse = await _land_warehouse(prices, marked)
     await _persist(pool, marked, now)
@@ -270,43 +311,60 @@ async def run_portfolio_cycle(
     }
 
 
-def _row(record: Any) -> dict[str, Any]:
-    meta = record["metadata"]
-    if isinstance(meta, str):
-        meta = json.loads(meta or "{}")
-    meta = dict(meta or {})
-    return {
-        "symbol": str(meta.get("symbol") or "").upper(),
-        "kind": meta.get("kind") or "",
-        "title": meta.get("title") or "",
-        "origin": f"buf:{record['id']}",
-        "created_at": record["created_at"],
-    }
-
-
 def _held(latest: Any) -> tuple[dict[str, int], tuple[str, ...]]:
     if latest is None:
         return {}, ()
     raw = latest["lines"]
     if isinstance(raw, str):
         raw = json.loads(raw)
-    lines = {str(row["symbol"]): int(row["bp"]) for row in raw}
+    # A zero line is not a position. The next cycle does not reprice a
+    # name the book does not hold; a passage can bring it back.
+    lines = {
+        str(row["symbol"]): int(row["bp"])
+        for row in raw
+        if int(row["bp"]) > 0 or str(row["symbol"]) == CASH
+    }
     support = tuple(latest["support"] or [])
     return lines, support
 
 
-def _prompt_block(cands: list[Any], thoughts: list[dict[str, Any]], held: dict[str, int]) -> str:
-    blocks = []
-    for cand in cands:
-        state = "held" if held.get(cand.symbol, 0) > 0 else "outsider"
-        origins = ", ".join(cand.origins[:4]) or "(no origin id)"
-        titles = " | ".join(cand.titles) or "(no headline)"
-        blocks.append(f"- {cand.symbol} [{state}] kinds={','.join(sorted(cand.kinds)) or '-'} origins={origins} :: {titles}")
-    if thoughts:
-        blocks.append("Cognition origins:")
-        for thought in thoughts[:8]:
-            blocks.append(f"- {thought['origin']}: {thought['text'][:180]}")
-    return "\n".join(blocks)
+def _carried(passages: list[Any], held: set[str]) -> list[str]:
+    return carried_symbols(passages, held)
+
+
+def _candidate(symbol: str, passages: list[Any]) -> Candidate:
+    cand = Candidate(symbol=symbol)
+    for passage in passages:
+        if symbol in passage.symbols and len(cand.origins) < 4:
+            cand.origins.append(passage.origin)
+            if passage.kind:
+                cand.kinds.add(passage.kind)
+    return cand
+
+
+def _write_reading(
+    root: Any,
+    now: datetime,
+    passages: list[Any],
+    held: set[str],
+    views: dict[str, Any],
+    gaps: list[str],
+    *,
+    memory: list[Any] | None = None,
+    decision: str = "",
+    as_of: str = "",
+) -> None:
+    text = render_dossier(
+        now=now,
+        passages=passages,
+        held=held,
+        views=views,
+        gaps=gaps,
+        decision=decision,
+        as_of=as_of,
+        memory=memory,
+    )
+    write_dossier(root, text)
 
 
 def _as_of(prices: dict[str, list[tuple[str, float]]]) -> date:
@@ -344,7 +402,10 @@ async def _thinking(prompt: str) -> str:
         action="complete",
         params={
             "prompt": prompt,
-            "system_prompt": "You answer with one JSON object. You do not invent symbols.",
+            "system_prompt": (
+                "You answer with one JSON object. You name a symbol only "
+                "when the cited passage contains that ticker."
+            ),
             "agent": "thinking",
             "max_tokens": REASONING_MAX_TOKENS,
         },

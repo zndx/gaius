@@ -1,4 +1,4 @@
-"""Paper portfolio: tape universe, agent views, a marked book, an Agenda card."""
+"""Paper portfolio: an aperture over the buffers and the KB, then a marked book."""
 
 from gaius.engine.services.portfolio.cycle import run_portfolio_cycle
 

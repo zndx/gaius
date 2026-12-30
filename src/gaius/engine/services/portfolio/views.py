@@ -1,16 +1,19 @@
-"""Agent views over the landscape. A view without a cited origin is dropped.
+"""Agent views over the aperture. A view without a cited origin is dropped.
 
 The model may endorse a name that is not in the current book. That
-endorsement is a novel line only when the symbol was on the tape we
-handed it and the thesis is not a copy of the cited headline. Returning
-no novel line is allowed when the model rejects at least one outsider
-in writing. Silence is not a rejection.
+endorsement is a novel line when the symbol is in the prebuilt set, or
+when the cited passage actually contains the ticker. The thesis may not
+be a copy of the cited text. Returning no novel line is allowed when
+the model rejects at least one outsider in writing. Silence is not a
+rejection.
 """
 
 from __future__ import annotations
 
 import json
 from typing import Any
+
+from gaius.engine.services.portfolio.aperture import symbol_in_text
 
 GURU_VIEW = (
     "Portfolio views were not usable.\n"
@@ -27,6 +30,7 @@ def parse_views(
     held: set[str],
     origin_titles: dict[str, str],
     outsiders: list[str],
+    origin_texts: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Parse the thinking JSON. Raises when the landscape was not faced."""
     data = _object(raw)
@@ -43,12 +47,18 @@ def parse_views(
 
     novel = [
         v
-        for v in (_one(row, allowed_origins, universe, origin_titles) for row in novel_in)
+        for v in (
+            _one(row, allowed_origins, universe, origin_titles, origin_texts)
+            for row in novel_in
+        )
         if v is not None and v["symbol"] not in held
     ]
     book_views = [
         v
-        for v in (_one(row, allowed_origins, universe, origin_titles) for row in book_in)
+        for v in (
+            _one(row, allowed_origins, universe, origin_titles, origin_texts)
+            for row in book_in
+        )
         if v is not None and v["symbol"] in held
     ]
     if outsiders and not novel:
@@ -56,7 +66,7 @@ def parse_views(
         if not any(sym in covered for sym in outsiders):
             raise RuntimeError(
                 f"{GURU_VIEW}\n"
-                "  the tape has names outside the book and the reply neither "
+                "  the reading names outsiders and the reply neither "
                 "endorsed one nor rejected one in writing: "
                 + ", ".join(outsiders[:8])
             )
@@ -68,13 +78,20 @@ def _one(
     allowed_origins: set[str],
     universe: set[str],
     origin_titles: dict[str, str],
+    origin_texts: dict[str, str] | None = None,
 ) -> dict[str, Any] | None:
     if not isinstance(row, dict):
         return None
     symbol = str(row.get("symbol") or "").strip().upper()
     origin = str(row.get("origin") or "").strip()
     thesis = str(row.get("thesis") or "").strip()
-    if symbol not in universe or origin not in allowed_origins:
+    if origin not in allowed_origins or not symbol:
+        return None
+    in_passage = bool(
+        origin_texts is not None
+        and symbol_in_text(symbol, origin_texts.get(origin, ""))
+    )
+    if symbol not in universe and not in_passage:
         return None
     if len(thesis) < 40:
         return None
