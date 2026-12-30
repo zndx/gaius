@@ -360,6 +360,21 @@ WORKLOAD_CATALOG: tuple[WorkloadEntry, ...] = (
     # Root disk. Kubelet DiskPressure unschedules Airflow, so this class
     # has to run on the host. Twice a day, before the store fills the node.
     WorkloadEntry(
+        kind="portfolio_cycle",
+        task_type="portfolio_cycle",
+        payload={},
+        cron="15 22 * * 1-5",
+        singleton=True,
+        runner=RUNNER_TASK,
+        horizon_s=H2,
+        description=(
+            "Paper book from the live FMP tape and cognition views: "
+            "basis points, cost band, price as-of, on the Agenda"
+        ),
+        pg_cron_job="portfolio-cycle",
+        pg_cron_active=True,
+    ),
+    WorkloadEntry(
         kind="disk_reclaim",
         task_type="disk_reclaim",
         payload={},

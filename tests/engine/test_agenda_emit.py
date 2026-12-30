@@ -231,9 +231,9 @@ def test_prospects_watch_is_a_conclusion_not_an_empty_book(tmp_path: Path) -> No
     assert "MTN" in item.body
     assert "nothing to book" not in item.body
     assert "No action warranted" not in item.body
-    assert "Review" in item.body
+    assert "Tape flags" in item.body
     assert "SLB" in item.body
-    assert "Paper boundary only" in item.body
+    assert "does not mark the book" in item.body
 
 
 def test_backfill_is_idempotent(tmp_path: Path) -> None:

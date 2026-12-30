@@ -268,6 +268,18 @@ OBJECTIVES: dict[str, ObjectiveSpec] = {
             "WHERE kind = 'synthesis' AND created_at > NOW() - INTERVAL '2 hours'"
         ),
     ),
+    "portfolio_book": ObjectiveSpec(
+        name="portfolio_book",
+        dag=("portfolio_cycle",),
+        cadence=timedelta(hours=24),
+        description=(
+            "The Agenda card states a paper book: integer basis points "
+            "summing to 10000, a price as-of, and the cost band. Names "
+            "come from the tape and cognition, not from a fixed watchlist."
+        ),
+        verifier="verify_portfolio_book",
+        params={"max_age_hours": 36},
+    ),
     # (2026-09-04) The arbiter objective (resource-intents step 10). Every
     # declared phase intent is a FORECAST that the federation's arbiter will
     # apply it; this objective resolves those against what YuniKorn actually
@@ -424,6 +436,61 @@ class ObjectiveService:
     def __init__(self, db_pool: Any, collection_service: Any = None) -> None:
         self._pool = db_pool
         self._collections = collection_service
+
+    async def verify_portfolio_book(self, spec: ObjectiveSpec) -> list[dict[str, Any]]:
+        """The latest paper book and the Agenda card that claims to show it."""
+        import json
+        from datetime import datetime, timezone
+
+        from gaius.engine.services.agenda_notes import kb_root_from_env
+        from gaius.engine.services.portfolio.optimize import BOOK_BP, CASH
+        from gaius.engine.services.portfolio.surface import card_is_sufficient
+
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """
+                SELECT as_of, lines, created_at
+                  FROM portfolio_books
+                 WHERE book = 'paper'
+                 ORDER BY id DESC
+                 LIMIT 1
+                """
+            )
+        if row is None:
+            return [{
+                "gate": "book_marked",
+                "verdict": "fail",
+                "evidence": "no portfolio_books row",
+            }]
+        raw = row["lines"]
+        if isinstance(raw, str):
+            raw = json.loads(raw)
+        lines = [(str(item["symbol"]), int(item["bp"])) for item in raw]
+        total = sum(bp for _, bp in lines)
+        as_of = row["as_of"]
+        age_h = (datetime.now(timezone.utc) - row["created_at"]).total_seconds() / 3600.0
+        max_age = float(spec.params.get("max_age_hours") or 36)
+        gates = [{
+            "gate": "book_sums",
+            "verdict": "pass" if total == BOOK_BP and any(s == CASH for s, _ in lines) else "fail",
+            "evidence": f"sum={total} cash={'CASH' in {s for s, _ in lines}}",
+        }, {
+            "gate": "book_fresh",
+            "verdict": "pass" if age_h <= max_age else "fail",
+            "evidence": f"age_h={age_h:.1f} as_of={as_of}",
+        }]
+        kb = kb_root_from_env()
+        cards = sorted((kb / "scratch").glob("*/*portfolio-book*.md"))
+        text = ""
+        if cards:
+            text = cards[-1].read_text(encoding="utf-8")
+        miss = card_is_sufficient(text, as_of=as_of, targets=lines) if text else "no portfolio-book card"
+        gates.append({
+            "gate": "agenda_card",
+            "verdict": "pass" if miss == "" else "fail",
+            "evidence": miss or f"card states {as_of}",
+        })
+        return gates
 
     # ------------------------------------------------------------------
     # Entry point

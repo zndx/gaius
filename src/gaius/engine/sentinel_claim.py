@@ -572,6 +572,7 @@ def disk_paths_for(kind: str) -> tuple[str, ...]:
         "article-curate",
         "clt-probe",
         "ambient-synthesis",  # agenda notes land in the KB
+        "portfolio-cycle",
     } or k.startswith("prospects-"):
         return ("/raid",)
     if rc.queue in (HEAVY.queue, LIGHT.queue, MEDIUM.queue):

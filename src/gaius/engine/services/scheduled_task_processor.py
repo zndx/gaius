@@ -219,6 +219,7 @@ SINGLETON_TASK_TYPES = frozenset(
         "ambient_synthesis",
         "theta_cycle",
         "prospects_update",
+        "portfolio_cycle",
     }
 )
 
@@ -1362,6 +1363,14 @@ class ScheduledTaskProcessor(BaseDaemon):
         # two flows on pg_cron. Both reach thinking through Engine/Complete
         # and write the durable buffers (buffer_entries); the engine reads
         # through. Metaflow mode "platform": the Signals store is the record.
+        async def handle_portfolio_cycle(task: ScheduledTask) -> dict[str, Any]:
+            """Mark the paper book from the FMP tape and cognition, then the Agenda."""
+            from gaius.engine.services.portfolio.cycle import run_portfolio_cycle
+
+            return await run_portfolio_cycle(self._pool)
+
+        self.register_handler("portfolio_cycle", handle_portfolio_cycle)
+
         async def handle_fmp_roll(task: ScheduledTask) -> dict[str, Any]:
             """FmpMarketBufferFlow: market-wide FMP streams → prospects buffer, compact."""
             return await self._run_spawned_metaflow(

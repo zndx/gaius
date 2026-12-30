@@ -386,29 +386,17 @@ def emit_prospects_watch(
         parts.append("")
     from gaius.engine.services.rebalance import paper_rebalance
 
+    # Event flags only. Weights, the cost band, and any name that was not
+    # already a filing watch live on the portfolio-book card.
     boundary = paper_rebalance(headlines)
-    if not headlines:
+    if boundary["review"]:
         parts.append(
-            "No rebalance call. The prospects buffer has no rows in the "
-            "decision window, so hold would be a guess.\n"
+            "Tape flags (not a weight): " + ", ".join(boundary["review"]) + ".\n"
         )
-    else:
-        if boundary["review"]:
-            parts.append(
-                "Review (paper, from 8-K, insider, congress, or M&A on the tape): "
-                + ", ".join(boundary["review"])
-                + ".\n"
-            )
-        if boundary["hold"]:
-            parts.append(
-                "Hold (paper, tape in the window and none of those events): "
-                + ", ".join(boundary["hold"])
-                + ".\n"
-            )
-        parts.append(
-            "Paper boundary only. No weight and no order. "
-            "As-of is the row time on each line above.\n"
-        )
+    parts.append(
+        "This card does not mark the book. The portfolio cycle writes "
+        "target basis points, the cost band, and the price as-of.\n"
+    )
 
     return upsert(
         kind="note",
