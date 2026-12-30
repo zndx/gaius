@@ -435,7 +435,7 @@ class OrchestratorService:
 
         # Note: sentence-transformers backend is deprecated.
         # Use backend = "vllm" with endpoint.task = "embed" instead.
-        # vLLM handles embedding models directly with --task embed flag.
+        # The primary vLLM serves embedding models with --runner pooling.
 
         # Check if already healthy
         existing = self.get_endpoint_status(agent_alias)

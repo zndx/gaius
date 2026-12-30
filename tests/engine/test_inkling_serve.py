@@ -94,12 +94,26 @@ def test_child_env_keeps_a_cache_that_already_has_the_snapshot(tmp_path: Path) -
     assert env["HF_HUB_CACHE"] == str(cache)
 
 
-def test_stock_argv_stays_on_the_engine_binary() -> None:
+def test_stock_argv_uses_the_recent_binary() -> None:
     ctrl = _controller()
     argv = ctrl.default_serve_argv(_proc("Qwen/Qwen3.8-27B"), _endpoint(), ctrl._binary_for("Qwen/Qwen3.8-27B"))
-    assert argv[0] == "vllm"
+    assert argv[0] == "/raid/cache/vllm-qwen4/bin/vllm"
     assert "--host" not in argv
     assert "--kv-offloading-size" in argv
+    assert "--task" not in argv
+
+
+def test_embed_argv_is_a_pooling_runner() -> None:
+    ctrl = _controller()
+    proc = _proc("mistralai/Mistral-Multimodal-Embed-1B")
+    proc.task = "embed"
+    proc.agent_alias = "embed-5"
+    proc.tensor_parallel = 1
+    proc.gpu_ids = [5]
+    argv = ctrl.default_serve_argv(proc, _endpoint(), ctrl._binary_for(proc.model))
+    assert argv[0] == "/raid/cache/vllm-qwen4/bin/vllm"
+    assert "--runner" in argv and argv[argv.index("--runner") + 1] == "pooling"
+    assert "--task" not in argv
 
 
 def test_inkling_env_keeps_cuda13_and_nix_zlib() -> None:

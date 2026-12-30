@@ -894,20 +894,32 @@ class VLLMController:
 
         return proc
 
-    _INKLING_VENV = "/raid/cache/vllm-qwen4"
+    # One serve binary for every model this box hosts. vLLM 0.35 knows
+    # Qwen3.8, pooling embedders, and inkling2_loop. The engine venv's
+    # 0.27.1 binary remains the fallback when this tree is absent.
+    _RECENT_VLLM = "/raid/cache/vllm-qwen4"
+    _INKLING_VENV = _RECENT_VLLM
     _NVRTC_REL = "lib/python3.12/site-packages/humming/_native/x86_64/nvrtc_compile"
+
+    def _recent_binary(self) -> str:
+        path = f"{self._RECENT_VLLM}/bin/vllm"
+        if os.path.isfile(path):
+            return path
+        return self._binary
+
+    def _uses_recent_runtime(self, model: str) -> bool:
+        return self._binary_for(model).startswith(f"{self._RECENT_VLLM}/")
 
     def _uses_inkling_runtime(self, model: str) -> bool:
         """True when this model must be the vLLM that knows inkling2_loop."""
         if "Inkling" not in (model or ""):
             return False
-        return os.path.isfile(f"{self._INKLING_VENV}/bin/vllm")
+        return os.path.isfile(f"{self._RECENT_VLLM}/bin/vllm")
 
     def _binary_for(self, model: str) -> str:
-        """Inkling needs the vLLM that knows the inkling2_loop architecture."""
-        if self._uses_inkling_runtime(model):
-            return f"{self._INKLING_VENV}/bin/vllm"
-        return self._binary
+        """The primary serve binary. Inkling does not get a second vLLM."""
+        del model
+        return self._recent_binary()
 
     def startup_budget(self, proc: "VLLMProcess") -> float:
         """Seconds to wait before a still-loading serve is stuck.
@@ -920,7 +932,7 @@ class VLLMController:
 
     def _runtime_libs_for(self, model: str) -> str:
         """CUDA 13 libs shipped beside the Inkling vLLM. Empty for the others."""
-        if not self._uses_inkling_runtime(model):
+        if not self._uses_recent_runtime(model):
             return ""
         root = f"{self._INKLING_VENV}/lib/python3.12/site-packages/nvidia"
         libs = []
@@ -987,7 +999,7 @@ class VLLMController:
         nvcc, if Humming calls it, is the tinybox wrapper.
         """
         env = _hub_cache_with_snapshot(model, env)
-        if not self._uses_inkling_runtime(model):
+        if not self._uses_recent_runtime(model):
             return _tinybox_cuda_compile_env(env)
         cleaned = dict(env)
         front: list[str] = []
@@ -1063,8 +1075,11 @@ class VLLMController:
             ]
         )
         if proc.task and proc.task != "generate":
-            cmd.extend(["--task", proc.task])
-            cmd.append("--trust-remote-code")
+            # vLLM 0.35 serve has no --task. An embedding model is a pooling runner.
+            if proc.task == "embed" and self._uses_recent_runtime(proc.model):
+                cmd.extend(["--runner", "pooling", "--trust-remote-code"])
+            else:
+                cmd.extend(["--task", proc.task, "--trust-remote-code"])
         if proc.tensor_parallel > 1:
             cmd.extend(["--tensor-parallel-size", str(proc.tensor_parallel)])
         if ep.enforce_eager:
