@@ -71,6 +71,7 @@ VIEW_NAMES = {
     "earnings": f"{VIEW_NAMESPACE}.v_fmp_earnings",
     "quote": f"{VIEW_NAMESPACE}.v_fmp_quote",
     "eod": f"{VIEW_NAMESPACE}.v_fmp_eod",
+    "portfolio": f"{VIEW_NAMESPACE}.v_fmp_portfolio",
 }
 
 KUDU_TABLES = {
@@ -79,6 +80,7 @@ KUDU_TABLES = {
     "earnings": "fmp_earnings_tier0",
     "quote": "fmp_quote_tier0",
     "eod": "fmp_eod_tier0",
+    "portfolio": "fmp_portfolio_tier0",
 }
 
 INSERT_SQL = {
@@ -108,6 +110,11 @@ INSERT_SQL = {
         INSERT INTO fmp_eod_tier0 (
             epoch_hour, ts_ns, symbol, bar_date, open, high, low, close, volume
         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        """,
+    "portfolio": """
+        INSERT INTO fmp_portfolio_tier0 (
+            epoch_hour, ts_ns, symbol, book, bp, decision, as_of
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7)
         """,
 }
 
@@ -202,12 +209,27 @@ def _schema_eod():
     )
 
 
+def _schema_portfolio():
+    from pyiceberg.schema import Schema
+    from pyiceberg.types import IntegerType, NestedField, StringType, TimestamptzType
+
+    return Schema(
+        NestedField(1, "symbol", StringType(), required=True),
+        NestedField(2, "book", StringType(), required=True),
+        NestedField(3, "bp", IntegerType(), required=True),
+        NestedField(4, "decision", StringType(), required=False),
+        NestedField(5, "as_of", StringType(), required=True),
+        NestedField(6, "landed_at", TimestamptzType(), required=True),
+    )
+
+
 SCHEMAS = {
     "profile": _schema_profile,
     "filings": _schema_filings,
     "earnings": _schema_earnings,
     "quote": _schema_quote,
     "eod": _schema_eod,
+    "portfolio": _schema_portfolio,
 }
 
 
@@ -418,6 +440,18 @@ def kudu_rows(name: str, rows: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
                     row.get("volume"),
                     row.get("day_low"),
                     row.get("day_high"),
+                )
+            )
+        elif name == "portfolio":
+            out.append(
+                (
+                    eh,
+                    ts_ns,
+                    symbol,
+                    str(row.get("book") or "paper"),
+                    int(row.get("bp") or 0),
+                    row.get("decision"),
+                    str(row.get("as_of") or "")[:10],
                 )
             )
         elif name == "eod":

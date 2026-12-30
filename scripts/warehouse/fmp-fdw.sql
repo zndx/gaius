@@ -175,3 +175,26 @@ SELECT
   volume,
   to_timestamp(ts_ns / 1e9) AT TIME ZONE 'UTC' AS as_of
 FROM fmp_eod_tier0;
+
+-- Paper-book lines. INSERT goes to Kudu; the view is the read face.
+CREATE FOREIGN TABLE IF NOT EXISTS fmp_portfolio_tier0 (
+  epoch_hour integer,
+  ts_ns bigint,
+  symbol text,
+  book text,
+  bp integer,
+  decision text,
+  as_of text
+) SERVER impala_kudu_srv OPTIONS (
+  database 'signals_dataproducts', "table" 'fmp_portfolio_tier0',
+  kudu_table 'impala::signals_dataproducts.fmp_portfolio_tier0', access 'kudu_scan');
+
+CREATE OR REPLACE VIEW warehouse.v_fmp_portfolio AS
+SELECT
+  symbol,
+  book,
+  bp,
+  decision,
+  as_of AS as_of_date,
+  to_timestamp(ts_ns / 1e9) AT TIME ZONE 'UTC' AS landed_at
+FROM fmp_portfolio_tier0;

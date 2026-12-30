@@ -93,6 +93,11 @@ def test_kudu_rows_are_ths_shaped():
         flatten_eod([{"symbol": "SLB", "as_of": "2026-09-14", "close": 38.1}]),
     )
     assert e[0][2] == "SLB" and e[0][3] == "2026-09-14" and e[0][7] == 38.1
+    book = kudu_rows(
+        "portfolio",
+        [{"symbol": "cash", "book": "paper", "bp": 10000, "decision": "hold", "as_of": "2026-12-30"}],
+    )
+    assert book[0][2] == "CASH" and book[0][4] == 10000 and book[0][6] == "2026-12-30"
 
 
 def test_land_kudu_execute_inserts():

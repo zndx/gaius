@@ -245,6 +245,7 @@ async def run_portfolio_cycle(
         as_of=as_of,
         gaps=gaps,
     )
+    warehouse = await _land_warehouse(prices, marked)
     await _persist(pool, marked, now)
     _emit(marked, now)
     return {
@@ -255,6 +256,7 @@ async def run_portfolio_cycle(
         "support": marked["support"],
         "in_well": marked["in_well"],
         "title": marked["title"],
+        "warehouse": warehouse,
     }
 
 
@@ -356,6 +358,74 @@ async def _persist(pool: Any, marked: dict[str, Any], now: datetime) -> None:
             marked["support"],
             json.dumps({"decision": marked["decision"], "in_well": marked["in_well"], "title": marked["title"]}),
         )
+
+
+async def _land_warehouse(
+    prices: dict[str, list[tuple[str, float]]], marked: dict[str, Any]
+) -> dict[str, Any]:
+    """INSERT the closes and the book through impala_fdw kudu_scan.
+
+    Iceberg is the same rows, not a substitute. A failed Kudu insert or a
+    failed Iceberg append leaves the Agenda unwritten.
+    """
+    from gaius.hx.fmp_warehouse import land_iceberg, land_kudu_async
+
+    now = datetime.now(timezone.utc)
+    eod = [
+        {
+            "symbol": symbol,
+            "bar_date": bar_date,
+            "open": float(close),
+            "high": float(close),
+            "low": float(close),
+            "close": float(close),
+            "volume": None,
+            "as_of": now,
+        }
+        for symbol, bars in prices.items()
+        if symbol != CASH
+        for bar_date, close in bars
+    ]
+    eod = await _eod_not_already_landed(eod)
+    book_rows = [
+        {
+            "symbol": str(line["symbol"]),
+            "book": "paper",
+            "bp": int(line["bp"]),
+            "decision": marked["decision"],
+            "as_of": marked["as_of"],
+        }
+        for line in marked["lines"]
+    ]
+    ice_book = [{**row, "landed_at": now} for row in book_rows]
+    eod_kudu = await land_kudu_async("eod", eod)
+    book_kudu = await land_kudu_async("portfolio", book_rows)
+    return {
+        "eod": eod_kudu,
+        "portfolio": book_kudu,
+        "iceberg_eod": land_iceberg("eod", eod),
+        "iceberg_portfolio": land_iceberg("portfolio", ice_book),
+    }
+
+
+async def _eod_not_already_landed(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if not rows:
+        return rows
+    import asyncpg
+
+    from gaius.engine.services.warehouse_ingest import warehouse_dsn
+
+    symbols = sorted({r["symbol"] for r in rows})
+    conn = await asyncpg.connect(warehouse_dsn(), timeout=60)
+    try:
+        have = await conn.fetch(
+            "SELECT symbol, bar_date FROM fmp_eod_tier0 WHERE symbol = ANY($1::text[])",
+            symbols,
+        )
+    finally:
+        await conn.close()
+    seen = {(r["symbol"], r["bar_date"]) for r in have}
+    return [r for r in rows if (r["symbol"], r["bar_date"]) not in seen]
 
 
 def _emit(marked: dict[str, Any], now: datetime) -> None:
