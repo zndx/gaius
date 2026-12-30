@@ -31,7 +31,9 @@ def hosted_capability(services: Any, name: str) -> tuple[str, dict[str, Any]] | 
     such as ``cot_reasoning`` is not a model and returns None.
     """
     raw = (name or "").strip()
-    if operating_profile(raw) is None:
+    # thinking and instruct are operating profiles. embed is a served model
+    # capability on the activity's embed replicas. A method name is neither.
+    if operating_profile(raw) is None and raw != "embed":
         return None
     config = getattr(services, "config", None)
     orch = getattr(services, "orchestrator_service", None)
@@ -39,14 +41,18 @@ def hosted_capability(services: Any, name: str) -> tuple[str, dict[str, Any]] | 
     if orch is not None and hasattr(orch, "get_status"):
         endpoints = (orch.get_status() or {}).get("endpoints") or {}
     agents = getattr(config, "agents", {}) if config is not None else {}
+    fallback = None
     for alias, ep in endpoints.items():
         if not isinstance(ep, dict):
             continue
         agent = agents.get(alias)
         caps = list(getattr(agent, "capabilities", []) or []) if agent is not None else []
-        if raw == alias or raw in caps:
+        if raw != alias and raw not in caps:
+            continue
+        if str(ep.get("status") or "").lower() in _HEALTHY:
             return alias, ep
-    return None
+        fallback = fallback or (alias, ep)
+    return fallback
 
 
 def _tensor_bytes(tensor) -> bytes:

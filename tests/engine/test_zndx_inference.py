@@ -27,6 +27,26 @@ def test_instruct_is_ready_only_on_the_endpoint_that_lists_it():
     assert hosted_capability(services, "no-such") is None
 
 
+def test_embed_is_ready_on_the_replica_that_lists_it():
+    services = SimpleNamespace(
+        config=SimpleNamespace(
+            agents={
+                "embed-5": SimpleNamespace(capabilities=["embed"]),
+                "embed-4": SimpleNamespace(capabilities=["embed"]),
+            }
+        ),
+        orchestrator_service=SimpleNamespace(
+            get_status=lambda: {
+                "endpoints": {
+                    "embed-5": {"status": "healthy", "model": "mistralai/Mistral-Multimodal-Embed-1B"},
+                    "embed-4": {"status": "starting", "model": "mistralai/Mistral-Multimodal-Embed-1B"},
+                }
+            }
+        ),
+    )
+    assert hosted_capability(services, "embed")[0] == "embed-5"
+
+
 def test_a_starting_endpoint_is_not_the_hosted_ready_one():
     services = SimpleNamespace(
         config=SimpleNamespace(agents={"thinking": SimpleNamespace(capabilities=["thinking"])}),

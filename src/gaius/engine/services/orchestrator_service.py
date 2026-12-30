@@ -704,10 +704,11 @@ class OrchestratorService:
     def apply_model_order(self, order: Any) -> None:
         """Stop the yielded endpoint and start the deployed one. Signals asked."""
         logger.info(
-            "vision deploy activity=%s stop=%s start=%s tp=%s precision=%s model=%s",
+            "model order activity=%s stop=%s start=%s gpus=%s tp=%s precision=%s model=%s",
             getattr(order, "activity_id", ""),
             getattr(order, "stop", ()),
             getattr(order, "start", ""),
+            getattr(order, "gpus", ()),
             getattr(order, "tensor_parallel", ""),
             getattr(order, "precision", ""),
             getattr(order, "model", ""),

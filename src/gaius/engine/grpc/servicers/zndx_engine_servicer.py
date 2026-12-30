@@ -238,17 +238,23 @@ def build_status_response(services: "ServiceRegistry") -> zpb.StatusResponse:
             from ...capabilities import operating_profile
 
             for extra in caps:
-                prof = operating_profile(extra)
-                if prof is None or str(extra) == str(cap):
+                if str(extra) == str(cap):
                     continue
+                prof = operating_profile(extra)
+                if prof is not None:
+                    detail_extra = (
+                        f"alias={alias} profile: thinking={'on' if prof.thinking else 'off'} "
+                        f"effort={prof.reasoning_effort}"
+                    )
+                else:
+                    detail_extra = f"alias={alias} capabilities=[{extra}]"
                 endpoints.append(
                     zpb.Endpoint(
                         capability=str(extra),
                         model=str(ep.get("model") or ""),
                         healthy=healthy,
                         gpu_ids=list(ep.get("gpu_ids") or []),
-                        detail=f"alias={alias} profile: thinking={'on' if prof.thinking else 'off'} "
-                               f"effort={prof.reasoning_effort}",
+                        detail=detail_extra,
                     )
                 )
 
