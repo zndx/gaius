@@ -45,6 +45,7 @@ def test_embed_is_ready_on_the_replica_that_lists_it():
         ),
     )
     assert hosted_capability(services, "embed")[0] == "embed-5"
+    assert hosted_capability(services, "mistralai/Mistral-Multimodal-Embed-1B")[0] == "embed-5"
 
 
 def test_a_starting_endpoint_is_not_the_hosted_ready_one():

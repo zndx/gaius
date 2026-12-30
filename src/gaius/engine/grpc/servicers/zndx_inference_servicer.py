@@ -31,9 +31,7 @@ def hosted_capability(services: Any, name: str) -> tuple[str, dict[str, Any]] | 
     such as ``cot_reasoning`` is not a model and returns None.
     """
     raw = (name or "").strip()
-    # thinking and instruct are operating profiles. embed is a served model
-    # capability on the activity's embed replicas. A method name is neither.
-    if operating_profile(raw) is None and raw != "embed":
+    if not raw:
         return None
     config = getattr(services, "config", None)
     orch = getattr(services, "orchestrator_service", None)
@@ -47,12 +45,21 @@ def hosted_capability(services: Any, name: str) -> tuple[str, dict[str, Any]] | 
             continue
         agent = agents.get(alias)
         caps = list(getattr(agent, "capabilities", []) or []) if agent is not None else []
-        if raw != alias and raw not in caps:
+        model = str(ep.get("model") or "")
+        # A caller may name the capability (thinking, embed) or the model id
+        # the activity deployed (mistralai/Mistral-Multimodal-Embed-1B).
+        if raw != alias and raw not in caps and raw != model:
             continue
         if str(ep.get("status") or "").lower() in _HEALTHY:
             return alias, ep
         fallback = fallback or (alias, ep)
-    return fallback
+    if fallback is not None:
+        return fallback
+    # No endpoint carries this name. Operating profiles and embed are the
+    # names we understand; anything else is not a model.
+    if operating_profile(raw) is None and raw != "embed":
+        return None
+    return None
 
 
 def _tensor_bytes(tensor) -> bytes:
