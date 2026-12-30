@@ -519,7 +519,10 @@ async def _ensure_day_partitions(conn: Any, hour: int, table: str) -> None:
             await conn.fetchval("SELECT impala_fdw_exec($1, $2)", "impala_kudu_srv", add)
         except Exception as e:
             msg = " ".join(str(e).split()).lower()
-            if any(tok in msg for tok in ("already", "overlap", "could not resolve")):
+            if any(
+                tok in msg
+                for tok in ("already", "overlap", "conflict", "could not resolve")
+            ):
                 continue
             raise RuntimeError(
                 f"{GURU} ADD RANGE PARTITION {table} failed: {e}\n"
