@@ -15,20 +15,23 @@ banner "METAFLOW PORT FORWARDS - External Access"
 # Always set from $HOME — env.KUBECONFIG can't be set in Nix daemon mode
 export KUBECONFIG="$HOME/.config/kube/rke2.yaml"
 
-# Wait for K8s cluster and metaflow-service pod to be ready
-# Self-sufficient: works whether bootstrap ran or pods were already up
+# Signals owns ns/metaflow, including the NodePort. This script only
+# forwards the UI. It does not patch Services and it does not remediate
+# a crash loop — that is `just metaflow-platform` in the Signals repo.
+NS=(-n metaflow)
 echo "Waiting for Metaflow pods to be ready..."
 MAX_WAIT=300
 WAITED=0
 while true; do
-  if kubectl get pods -l app.kubernetes.io/name=metaflow-service \
-       --no-headers 2>/dev/null | grep -q Running; then
+  if kubectl "${NS[@]}" get pods -l app.kubernetes.io/name=metaflow-service \
+       --no-headers 2>/dev/null | grep -q '1/1'; then
     break
   fi
   WAITED=$((WAITED + 5))
   if [ $WAITED -ge $MAX_WAIT ]; then
-    echo "ERROR: Metaflow pods not running after ${MAX_WAIT}s"
-    echo "  Check: kubectl get pods"
+    echo "ERROR: Metaflow pods not ready in ns/metaflow after ${MAX_WAIT}s"
+    echo "  Signals remediates this. In ~/local/src/wxs/signals: just metaflow-platform"
+    echo "  Check: kubectl -n metaflow get pods,svc"
     exit 1
   fi
   echo "  Waiting for metaflow-service pod... (${WAITED}s)"
@@ -36,20 +39,8 @@ while true; do
 done
 echo "  metaflow-service pod running"
 
-kubectl wait --for=condition=ready pod -l app.kubernetes.io/name=metaflow-ui-static --timeout=120s 2>/dev/null || true
-echo "  All pods ready"
-
-# Kill any existing port-forwards on these ports
-pkill -f "kubectl.*port-forward.*3000:3000" 2>/dev/null || true
-pkill -f "kubectl.*port-forward.*8083:8083" 2>/dev/null || true
-sleep 1
-
-# Expose metaflow-service via NodePort (no port-forward needed)
-echo "Patching metaflow-service to NodePort (30180/30182)..."
-kubectl patch svc metaflow-service -p \
-  '{"spec": {"type": "NodePort", "ports": [{"name": "metadata", "port": 8080, "targetPort": 8080, "nodePort": 30180}, {"name": "upgrades", "port": 8082, "targetPort": 8082, "nodePort": 30182}]}}' \
-  2>/dev/null || true
-echo "  Metaflow Service:   http://localhost:30180 (NodePort)"
+kubectl "${NS[@]}" wait --for=condition=ready pod -l app.kubernetes.io/name=metaflow-ui-static --timeout=120s 2>/dev/null || true
+echo "  metaflow-service ready (NodePort :30180 is Signals-owned)"
 
 echo ""
 echo "Starting UI port-forwards on 0.0.0.0 for browser access..."
@@ -59,9 +50,9 @@ echo ""
 
 # Run UI port-forwards in parallel, restarting on failure
 while true; do
-  kubectl port-forward --address 0.0.0.0 svc/metaflow-ui-static 3000:3000 &
+  kubectl "${NS[@]}" port-forward --address 0.0.0.0 svc/metaflow-ui-static 3000:3000 &
   PF1=$!
-  kubectl port-forward --address 0.0.0.0 svc/metaflow-ui 8083:8083 &
+  kubectl "${NS[@]}" port-forward --address 0.0.0.0 svc/metaflow-ui 8083:8083 &
   PF2=$!
 
   # Wait for any to exit

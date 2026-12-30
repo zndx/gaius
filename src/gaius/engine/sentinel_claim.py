@@ -623,8 +623,11 @@ def priority_class_for(kind: str, owner: str | None = None) -> str | None:
     it = intent_for(own, kind)
     if it is None:
         return None
+    from gaius.engine.services.sla_escalation import level_for, priority_boost
+
+    boosted = int(it.priority) + priority_boost(level_for(own))
     for at_least, name in _PRIORITY_BUCKETS:
-        if it.priority >= at_least:
+        if boosted >= at_least:
             return name
     return None
 
@@ -671,7 +674,11 @@ def declared_priority_for(kind: str, owner: str | None = None) -> int | None:
         return None
     own = (owner or os.environ.get("GAIUS_YK_KIND") or kind).replace("_", "-")
     it = intent_for(own, kind)
-    return None if it is None else int(it.priority)
+    if it is None:
+        return None
+    from gaius.engine.services.sla_escalation import level_for, priority_boost
+
+    return int(it.priority) + priority_boost(level_for(own))
 
 
 def _class_rank(name: str) -> int:
@@ -885,6 +892,28 @@ def _mem_available_gib() -> float:
     raise YkAdmitError(GURU_MEM, "MemAvailable missing from /proc/meminfo")
 
 
+_LAST_ROOT_RECLAIM = 0.0
+
+
+def _reclaim_root_once() -> None:
+    """Host nix-gc and uv cache clean, at most once per 30 minutes.
+
+    Airflow is the usual clock. This runs when Airflow cannot, because the
+    node is already past the disk floor and a child would be refused.
+    """
+    global _LAST_ROOT_RECLAIM
+    now = time.time()
+    if now - _LAST_ROOT_RECLAIM < 1800:
+        return
+    _LAST_ROOT_RECLAIM = now
+    try:
+        from gaius.engine.services.disk_reclaim import reclaim_disk
+
+        reclaim_disk()
+    except Exception as e:  # noqa: BLE001 — the envelope recheck is the verdict
+        log.warning("host disk reclaim did not clear the envelope: %s", e)
+
+
 def assert_host_envelope(
     *,
     check_disk: bool = True,
@@ -909,6 +938,11 @@ def assert_host_envelope(
         total, used, free = _disk_usage(path)
         free_gib = free / (1024**3)
         used_pct = (used / total) * 100 if total else 0.0
+        if free_gib < min_free or used_pct > ENVELOPE_DISK_MAX_USED_PCT:
+            _reclaim_root_once()
+            total, used, free = _disk_usage(path)
+            free_gib = free / (1024**3)
+            used_pct = (used / total) * 100 if total else 0.0
         if free_gib < min_free or used_pct > ENVELOPE_DISK_MAX_USED_PCT:
             raise YkAdmitError(
                 GURU_DISK,

@@ -15,13 +15,9 @@ where:
 For consolidation, the KG policy selects subsumption candidates that maximize
 expected improvement in downstream retrieval quality.
 
-Research Phase Note:
-    During initial development, verification costs may exceed the KG threshold.
-    This is warranted while:
-    1. Building measurement infrastructure (SHAP, holdout testing)
-    2. Calibrating the belief state model against empirical retrieval quality
-    3. Characterizing the cost function (GPU cycles, latency, token consumption)
-    4. Validating that the KG formulation correctly predicts retrieval improvement
+A candidate whose cost-adjusted KG is below 1 is not selected.
+``research_mode`` is off unless a caller passes it. Passing it bypasses
+the cost gate for that call; it is not the default.
 
 References:
     - Powell, W.B. & Ryzhov, I.O. (2012). Optimal Learning. Wiley.
@@ -289,14 +285,14 @@ class KnowledgeGradientPolicy:
 
     Args:
         measurement_cost: Cost of verifying one subsumption (GPU cycles, etc.)
-        research_mode: If True, bypass cost threshold (for theory development)
+        research_mode: When True, this call skips the cost gate.
         discount_factor: Time discount for future value (default 1.0)
     """
 
     def __init__(
         self,
         measurement_cost: float = 1.0,
-        research_mode: bool = True,
+        research_mode: bool = False,
         discount_factor: float = 1.0,
     ):
         self.measurement_cost = measurement_cost

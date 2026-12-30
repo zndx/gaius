@@ -1,18 +1,26 @@
 """One reclaim of the root disk so kubelet can leave DiskPressure.
 
 ``nix-collect-garbage -d`` and ``uv cache clean`` run on this host. Airflow
-is the clock (``gaius_disk_reclaim``). A pod cannot see the Nix store, so
-the handler does not run inside the scheduler.
+is the usual clock (``gaius_disk_reclaim``). When Airflow itself is evicted
+the host engine calls the same script before refusing a child. A pod cannot
+see the Nix store.
+
+Success is the settle envelope: at least 32 GiB free on ``/`` and under
+98% used. A script that deletes nothing while the floor is still breached
+is ``#ND.00000001.DISKGC``, not a completed task.
 
 Guru: #ND.00000001.DISKGC
 """
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 from pathlib import Path
 
 GURU = "#ND.00000001.DISKGC"
+MIN_FREE_GIB = 32.0
+MAX_USED_PCT = 98.0
 
 
 def repo_root() -> Path:
@@ -23,8 +31,20 @@ def repo_root() -> Path:
     raise RuntimeError(f"{GURU} scripts/disk_reclaim.sh not found from {here}")
 
 
+def root_envelope_ok(path: str = "/") -> tuple[bool, str]:
+    """True when ``path`` meets the settle floor."""
+    usage = shutil.disk_usage(path)
+    free_gib = usage.free / (1024**3)
+    used_pct = (usage.used / usage.total) * 100 if usage.total else 100.0
+    detail = f"{path} free {free_gib:.1f}Gi ({used_pct:.0f}% used)"
+    return free_gib >= MIN_FREE_GIB and used_pct < MAX_USED_PCT, detail
+
+
 def reclaim_disk(root: Path | None = None) -> dict[str, str]:
-    """Collect the Nix store and purge the uv cache. One shot."""
+    """Collect the Nix store and purge the uv cache. One shot.
+
+    Raises when the script fails or ``/`` is still under the floor.
+    """
     root = root or repo_root()
     script = root / "scripts" / "disk_reclaim.sh"
     if not script.is_file():
@@ -44,4 +64,9 @@ def reclaim_disk(root: Path | None = None) -> dict[str, str]:
     except subprocess.TimeoutExpired as e:
         raise RuntimeError(f"{GURU} reclaim timed out") from e
     out = (proc.stdout or "").strip()
-    return {"status": "completed", "output": out[:500]}
+    ok, envelope = root_envelope_ok()
+    if not ok:
+        raise RuntimeError(
+            f"{GURU} reclaim did not clear the envelope: {envelope}\n{out[:300]}"
+        )
+    return {"status": "completed", "output": out[:500], "envelope": envelope}

@@ -79,6 +79,25 @@ class CognitionConfig:
     database_url: str = ""
 
 
+def _handler_error(result: object) -> str | None:
+    """A returned dict is a failure when it says so.
+
+    ``status=deferred`` stays a clean row so the cadence can retry.
+    ``success: false`` or a non-empty ``error`` does not.
+    """
+    if not isinstance(result, dict):
+        return None
+    status = str(result.get("status") or "")
+    if status in ("deferred", "yielded", "skipped"):
+        return None
+    err = result.get("error")
+    if result.get("success") is False or err:
+        return str(err or "handler returned success=false")
+    if status in ("failed", "error", "stalled"):
+        return str(err or f"handler returned status={status}")
+    return None
+
+
 class CognitionService(BaseDaemon):
     """Cognition daemon for scheduled thought generation.
 
@@ -356,8 +375,13 @@ class CognitionService(BaseDaemon):
 
         try:
             result = await self.run_claimed_task(task_type, payload)
-            await self._complete_task(task_id, result=result)
-            logger.info(f"Task {task_id} completed successfully")
+            err = _handler_error(result)
+            if err:
+                await self._complete_task(task_id, result=result, error=err)
+                logger.error("Task %s failed: %s", task_id, err)
+            else:
+                await self._complete_task(task_id, result=result)
+                logger.info("Task %s completed", task_id)
 
         except Exception as e:
             logger.error(f"Task {task_id} failed: {e}")
@@ -661,10 +685,10 @@ class CognitionService(BaseDaemon):
                 scorer = HeuristicScorer(config)
                 ContentItemCls = ContentItem
             except (ImportError, Exception) as e:
-                # Fallback: simple keyword-based scoring
-                scorer = None
-                ContentItemCls = None
-                logger.warning(f"HeuristicScorer not available ({e}), using fallback scoring")
+                raise RuntimeError(
+                    f"HeuristicScorer unavailable: {e}\n"
+                    "  Heuristic triage does not invent a passing score."
+                ) from e
 
             async with self._db_pool.acquire() as conn:
                 # Get items needing heuristic scoring
@@ -690,29 +714,15 @@ class CognitionService(BaseDaemon):
 
                 for item in items:
                     # Compute score
-                    if scorer and ContentItemCls:
-                        # Convert db row to ContentItem for the scorer
-                        # Note: metadata is stored as TEXT, need to parse as JSON
-                        row_dict = dict(item)
-                        if isinstance(row_dict.get("metadata"), str):
-                            try:
-                                row_dict["metadata"] = json.loads(row_dict["metadata"])
-                            except (json.JSONDecodeError, TypeError):
-                                row_dict["metadata"] = {}
-                        content_item = ContentItemCls.from_row(row_dict)
-                        result = scorer.score(content_item)
-                        score = result.get("total", 50)
-                    else:
-                        # Fallback: basic scoring based on title/summary presence
-                        score = 50  # Default pass
-                        title = item.get("title") or ""
-                        summary = item.get("summary") or ""
-                        if len(title) < 10:
-                            score -= 20
-                        if len(summary) < 50:
-                            score -= 15
-                        if not item.get("url"):
-                            score -= 10
+                    row_dict = dict(item)
+                    if isinstance(row_dict.get("metadata"), str):
+                        try:
+                            row_dict["metadata"] = json.loads(row_dict["metadata"])
+                        except (json.JSONDecodeError, TypeError):
+                            row_dict["metadata"] = {}
+                    content_item = ContentItemCls.from_row(row_dict)
+                    result = scorer.score(content_item)
+                    score = result.get("total", 0)
 
                     # Clamp score to 0-100
                     score = max(0, min(100, score))
@@ -859,8 +869,10 @@ class CognitionService(BaseDaemon):
                         result = await assessor.assess(content_item)
                         score = result["total"]
                     except Exception as e:
-                        logger.error(f"LLM assessment failed for {item['id']}: {e} — left unscored")
-                        continue
+                        logger.error("LLM assessment failed for %s: %s", item["id"], e)
+                        raise RuntimeError(
+                            f"LLM assessment failed for {item['id']}: {e}"
+                        ) from e
 
                     # Clamp score
                     score = max(0, min(100, score))
@@ -1415,9 +1427,9 @@ class CognitionService(BaseDaemon):
                 await db.close()
 
         except ImportError as e:
-            logger.warning(f"Content processor import failed: {e}")
-            # Fallback: process via direct SQL if worker module unavailable
-            return await self._run_content_summarization_fallback(payload)
+            raise RuntimeError(
+                f"content summarization worker unavailable: {e}"
+            ) from e
         except Exception as e:
             logger.error(f"Content summarization failed: {e}")
             return {"error": str(e)}
@@ -1984,7 +1996,10 @@ Your summary note content"""
                             "message": "Less than 36 hours since last curation",
                         }
             except Exception as e:
-                logger.warning(f"Cooldown check failed, proceeding anyway: {e}")
+                raise RuntimeError(
+                    f"curation cooldown check failed: {e}\n"
+                    "  Curate does not run when the gate cannot be read."
+                ) from e
 
         # Mark curation started
         if self._db_pool:

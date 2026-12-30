@@ -1,29 +1,27 @@
 # Metaflow Service
 
-The Metaflow metadata service runs in Kubernetes and enables local flow execution with centralized run tracking.
-
-## Deployment
-
-Metaflow service is deployed via Tilt in `infra/tilt/`.
-
-## Network Access
-
-The service is exposed via K8s NodePort (30180) for local access. The `metaflow-port-forwards.sh` process script patches the service to NodePort automatically on startup.
-
-## Environment
-
-Set the service URL for flow runs:
+Platform Metaflow metadata is a Signals service in namespace `metaflow`.
+Gaius does not deploy it and does not patch its Service. When the ping
+fails, Signals remediates:
 
 ```bash
-export METAFLOW_SERVICE_URL=http://localhost:30180
+# in ~/local/src/wxs/signals
+just metaflow-platform
 ```
 
-This is set automatically by `enterShell` in devenv.nix.
+A healthy service answers:
 
-## Database
+```bash
+curl -sf http://127.0.0.1:30180/ping
+```
 
-Metaflow uses the same PostgreSQL instance (port 5444) with its own database, set up by the `metaflow-db-setup.sh` process script.
+The pod does not use the host network. Thinking's vLLM and Foundry keep
+their host ports. The metadata container reaches Signals Postgres through
+the `signals-postgres` Service in `ns/metaflow`. That is Signals talking
+to Signals' devenv Postgres, not another project's database.
 
-## Bootstrapping
+`scripts/processes/metaflow-port-forwards.sh` only forwards the UI, and
+only after a Ready pod exists in `ns/metaflow`.
 
-The `metaflow-bootstrap.sh` script handles initial K8s resource creation for the Metaflow service.
+The Tilt chart under `infra/tilt/` is not this service. Namespace
+`aegir-metaflow` is not the system of record.

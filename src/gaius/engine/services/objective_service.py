@@ -108,9 +108,9 @@ class ObjectiveSpec:
     params: dict[str, Any] = field(default_factory=dict)  # verifier thresholds
 
 
-# The registry: every DAG-bearing task class declares an objective. Full
-# verifiers land incrementally; a skeleton spec still yields an honest
-# row (its SQL asserts the objective's footprint advanced in-window).
+# The registry: every DAG-bearing task class declares an objective. A
+# skeleton SQL counts a footprint. Where that footprint is a task row
+# rather than the surfaced result, the count is a forecast.
 OBJECTIVES: dict[str, ObjectiveSpec] = {
     "site_freshness": ObjectiveSpec(
         name="site_freshness",
@@ -216,7 +216,8 @@ OBJECTIVES: dict[str, ObjectiveSpec] = {
         description="Hourly THS settle lands rows in signal_tier1",
         skeleton_check=(
             "SELECT count(*) FROM scheduled_tasks WHERE task_type='tier_settle' "
-            "AND error IS NULL AND completed_at > NOW() - INTERVAL '2 hours'"
+            "AND error IS NULL AND result->>'status' = 'completed' "
+            "AND completed_at > NOW() - INTERVAL '2 hours'"
         ),
     ),
     "cognition": ObjectiveSpec(
@@ -394,16 +395,21 @@ OBJECTIVES: dict[str, ObjectiveSpec] = {
 }
 
 
-def theta_encode_passed(err: str, completed: bool, within: bool) -> bool:
-    """Encode passes only when the week finished inside the horizon.
+def theta_encode_passed(err: str, completed: bool, within: bool = True) -> bool:
+    """A finished consolidation with an empty error passes.
+
+    ``within`` is accepted and ignored. A 5-hour window after Monday
+    reset a multi-week breach every time the cron fired. The verifier
+    reports Fibonacci escalation from the last clean row instead.
 
     ``#THETA.00000014.NOUNDERSTANDING`` and any other ``#THETA`` error fail
     the gate. An unfinished row does not pass.
     """
+    del within  # calendar proximity is not the SLA
     text = err or ""
     if "NOUNDERSTANDING" in text or text.startswith("#THETA."):
         return False
-    return bool(completed) and bool(within) and not text.strip()
+    return bool(completed) and not text.strip()
 
 
 def theta_kg_passed(completed: bool, selected: int, bertsubs_fail: bool) -> bool:
@@ -464,7 +470,6 @@ class ObjectiveService:
         """Gates named by consolidation stage. Mechanics vs Overwatch intent."""
         from gaius.agents.theta.consolidation import get_previous_week_slice_id
 
-        hours = int(spec.params.get("horizon_hours") or 5)
         slice_id = get_previous_week_slice_id()
         async with self._pool.acquire() as conn:
             row = await conn.fetchrow(
@@ -478,6 +483,13 @@ class ObjectiveService:
                 """,
                 slice_id,
             )
+            last_ok = await conn.fetchval(
+                """
+                SELECT max(completed_at) FROM theta_consolidation_runs
+                 WHERE status = 'completed'
+                   AND coalesce(error, '') = ''
+                """
+            )
         gates: list[dict[str, Any]] = []
 
         def gate(name: str, ok: bool, evidence: str) -> None:
@@ -486,7 +498,20 @@ class ObjectiveService:
             )
 
         if row is None:
-            gate("encode", False, f"no row for {slice_id}")
+            from gaius.engine.services.sla_escalation import escalation_level, note_breach
+
+            # No slice row. Age stays on the last clean consolidation when
+            # we have one; otherwise the breach is already in the day ladder.
+            age_h = 24.0 * 21 if last_ok is None else 24.0 * 7
+            if last_ok is not None:
+                from datetime import datetime, timezone
+
+                now = datetime.now(timezone.utc)
+                ts = last_ok if last_ok.tzinfo else last_ok.replace(tzinfo=timezone.utc)
+                age_h = max(0.0, (now - ts).total_seconds() / 3600.0)
+            level = escalation_level(age_h)
+            note_breach("theta_cycle", level)
+            gate("encode", False, f"no row for {slice_id} escalation={level} age_h={age_h:.1f}")
             gate("nvar", False, "no row")
             gate("subsumption", False, "no row")
             gate("kg", False, "no row")
@@ -502,15 +527,19 @@ class ObjectiveService:
             return gates
         err = str(row["error"] or "")
         completed = row["status"] == "completed"
-        from datetime import datetime, timezone, timedelta
+        from datetime import datetime, timezone
 
-        finished = row["completed_at"]
-        within = False
-        if finished is not None:
-            now = datetime.now(timezone.utc)
-            ts = finished if finished.tzinfo else finished.replace(tzinfo=timezone.utc)
-            within = (now - ts) <= timedelta(hours=hours)
-        encode_ok = theta_encode_passed(err, completed, within)
+        from gaius.engine.services.sla_escalation import escalation_level, note_breach
+
+        now = datetime.now(timezone.utc)
+        if last_ok is None:
+            age_h = 24.0 * 21  # no clean consolidation on record: already weeks out
+        else:
+            ts = last_ok if last_ok.tzinfo else last_ok.replace(tzinfo=timezone.utc)
+            age_h = max(0.0, (now - ts).total_seconds() / 3600.0)
+        level = 0 if (completed and not err.strip()) else escalation_level(age_h)
+        note_breach("theta_cycle", level)
+        encode_ok = theta_encode_passed(err, completed)
         bertsubs_fail = (
             "ONTOLOGY_INVALID" in err
             or "THINCABI" in err
@@ -520,7 +549,11 @@ class ObjectiveService:
         gate(
             "encode",
             encode_ok,
-            err or f"status={row['status']} slice={slice_id} within_horizon={within}",
+            err
+            or (
+                f"status={row['status']} slice={slice_id} "
+                f"escalation={level} age_h={age_h:.1f}"
+            ),
         )
         gate("nvar", row["urgency"] is not None or completed, f"urgency={row['urgency']}")
         gate(
@@ -607,8 +640,13 @@ class ObjectiveService:
         return gates
 
     async def _verify_skeleton(self, spec: ObjectiveSpec) -> list[dict[str, Any]]:
-        """Skeleton verifier: the objective's DB footprint advanced
-        in-window. Honest but shallow — full verifiers replace these."""
+        """Skeleton verifier: a SQL footprint advanced in-window.
+
+        The count is a forecast of the surfaced result. A full verifier
+        replaces it. A deferral must not satisfy a skeleton that only
+        checks ``error IS NULL`` — those skeletons require
+        ``result.status = completed``.
+        """
         async with self._pool.acquire() as conn:
             n = await conn.fetchval(spec.skeleton_check)
         ok = bool(n and int(n) > 0)

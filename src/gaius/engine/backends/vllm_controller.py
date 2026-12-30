@@ -1669,10 +1669,6 @@ class VLLMController:
             markup = qwen_tool_call_markup(message.get("tool_calls"))
             if markup and "<tool_call>" not in content:
                 content = f"{content}\n{markup}".strip() if content else markup
-            # Engine-First: carry the calls STRUCTURED. Prefer the backend's
-            # native tool_calls; else parse the <tool_call> markup out of content
-            # (also covers the parser-off future). Markup stays in content above
-            # for not-yet-migrated clients during the cutover.
             tool_calls = structured_tool_calls(message.get("tool_calls"), content)
             finish_reason = choice.get("finish_reason") or ""
             logger.info(
@@ -1684,7 +1680,13 @@ class VLLMController:
                 f"latency_ms={latency_ms}"
             )
 
-            proc.requests_served += 1
+            tracked = (
+                self._processes.get(request.agent_alias)
+                if request.agent_alias
+                else None
+            )
+            if tracked is not None:
+                tracked.requests_served += 1
 
             return VLLMResponse(
                 content=content,

@@ -34,7 +34,19 @@ def test_theta_encode_fails_on_no_understanding() -> None:
     assert theta_encode_passed(err, completed=True, within=True) is False
     assert theta_encode_passed("", completed=False, within=True) is False
     assert theta_encode_passed("", completed=True, within=True) is True
+    assert theta_encode_passed("", completed=True, within=False) is True
     assert theta_encode_passed("#THETA.00000009.X", completed=True, within=True) is False
+
+
+def test_escalation_does_not_reset_on_a_calendar_edge() -> None:
+    from gaius.engine.services.sla_escalation import escalation_level
+
+    assert escalation_level(0) == 0
+    assert escalation_level(5) >= escalation_level(2)
+    # Three weeks is past the 34-hour ladder and keeps climbing in days.
+    three_weeks = 24 * 21
+    one_monday = 24 * 7
+    assert escalation_level(three_weeks) > escalation_level(one_monday)
 
 
 def test_theta_kg_fails_when_nothing_was_selected() -> None:

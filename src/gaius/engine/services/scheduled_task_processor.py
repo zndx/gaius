@@ -1950,7 +1950,15 @@ class ScheduledTaskProcessor(BaseDaemon):
 
             result_status = result.get("status", "completed") if isinstance(result, dict) else "completed"
             error_msg = None
-            if result_status in ("failed", "error", "stalled"):
+            if (
+                isinstance(result, dict)
+                and result.get("error")
+                and result_status not in ("deferred", "yielded", "skipped")
+            ):
+                error_msg = str(result.get("error"))
+                if result_status not in ("failed", "error", "stalled"):
+                    result_status = "failed"
+            elif result_status in ("failed", "error", "stalled"):
                 if isinstance(result, dict):
                     # Blank trailing output lines must not null the error:
                     # a failed ProspectsUpdateFlow (2026-09-02 01:42) ended

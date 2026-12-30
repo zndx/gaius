@@ -111,14 +111,14 @@ class ThetaAgent:
         self,
         profile: str = "default",
         kb_root: Path | str | None = None,
-        research_mode: bool = True,
+        research_mode: bool = False,
     ):
         """Initialize ThetaAgent.
 
         Args:
             profile: Configuration profile name.
             kb_root: Root of the knowledge base.
-            research_mode: If True, bypass KG cost threshold (for theory development).
+            research_mode: When True, this agent skips the KG cost gate.
         """
         self.profile = profile
 
