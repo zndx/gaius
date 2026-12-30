@@ -229,9 +229,9 @@ class GaiusCLI:
                 # Reindex KB to Qdrant (via Engine or local)
                 elif command == "reindex":
                     result["data"] = self._run_async(self._cmd_reindex(args))
-                # Clipstral video index. Runs here, not in the thinking engine.
+                # Video index. The engine owns the implementation.
                 elif command == "video":
-                    result["data"] = self._cmd_video(args)
+                    result["data"] = self._run_async(self._cmd_video(args))
                 # Init - full initialization pipeline via Engine
                 elif command == "init":
                     result["data"] = self._run_async(self._cmd_init(args))
@@ -1440,29 +1440,20 @@ class GaiusCLI:
             "tagline": "/sitrep to start your day! Use /ask for queries, /thoughts for cognition.",
         }
 
-    def _cmd_video(self, args: str) -> dict:
-        """Clipstral video index on the Gaius Qdrant.
+    async def _cmd_video(self, args: str) -> dict:
+        """Video index. The command runs on the engine, same as a remote peer.
 
         /video status
         /video index <path>
         /video search <text>
         """
-        from gaius.search.video_index import index_status, index_video, search_videos
+        from .client.command_client import get_command_client
 
-        parts = args.split(maxsplit=1)
-        sub = parts[0].lower() if parts else "status"
-        rest = parts[1].strip() if len(parts) > 1 else ""
-        if sub == "status":
-            return index_status()
-        if sub == "index":
-            if not rest:
-                raise RuntimeError("usage: /video index <path>")
-            return index_video(rest)
-        if sub == "search":
-            if not rest:
-                raise RuntimeError("usage: /video search <text>")
-            return {"hits": search_videos(rest)}
-        raise RuntimeError("usage: /video status | /video index <path> | /video search <text>")
+        client = await get_command_client()
+        result = await client.execute(command="video", args=args, kb_root=self._get_kb_root())
+        if not result.success:
+            raise RuntimeError(result.message or "video command failed")
+        return result.data or {"message": result.message}
 
     # --- Model Registry Commands ---
 

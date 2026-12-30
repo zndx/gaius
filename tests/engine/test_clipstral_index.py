@@ -5,20 +5,19 @@ from __future__ import annotations
 import pytest
 
 from gaius.engine.embeddings.clipstral import (
+    FRAMES_PER_CLIP,
     GURU_NOCARD,
-    LEFTOVER_GPUS,
     MODEL_ID,
-    THINKING_GPUS,
-    clipstral_cuda_device,
+    get_clipstral_embedder,
 )
 from gaius.engine.embeddings.colbert import DEFAULT_MODEL
 from gaius.models.registry import ModelCapability, ModelRegistry
 from gaius.search.video_index import (
     COLLECTION,
     PROTECTED_COLLECTIONS,
-    clip_windows,
+    frame_times,
+    frame_windows,
     point_id,
-    sample_times,
 )
 
 
@@ -41,39 +40,27 @@ def test_registry_keeps_the_two_encoders_apart() -> None:
     assert text.embedding_dim == 128
 
 
-def test_clip_windows_cover_the_file() -> None:
-    spans = clip_windows(125.0, clip_s=60.0)
-    assert spans == [(0.0, 60.0), (60.0, 120.0), (120.0, 125.0)]
-    assert clip_windows(30.0) == [(0.0, 30.0)]
+def test_frame_windows_are_consecutive_blocks() -> None:
+    assert frame_windows(48) == [(0, 16), (16, 32), (32, 48)]
+    assert frame_windows(20) == [(0, 16)]
+    assert frame_windows(15) == []
 
 
-def test_sample_times_stay_inside_the_clip() -> None:
-    times = sample_times(0.0, 60.0, n=16)
+def test_sixteen_frames_do_not_cover_a_minute() -> None:
+    times = frame_times(0, FRAMES_PER_CLIP, fps=30.0)
     assert len(times) == 16
-    assert times[0] > 0.0
-    assert times[-1] < 60.0
+    assert times[-1] - times[0] < 1.0
     assert times == sorted(times)
 
 
 def test_point_id_is_stable_per_clip() -> None:
     assert point_id("/v.mp4", 0.0) == point_id("/v.mp4", 0.0)
-    assert point_id("/v.mp4", 0.0) != point_id("/v.mp4", 60.0)
+    assert point_id("/v.mp4", 0.0) != point_id("/v.mp4", 16 / 30)
 
 
-def test_device_never_uses_the_thinking_fence() -> None:
-    free = {idx: 24000 for idx in range(6)}
-    picked = clipstral_cuda_device(free)
-    assert picked == f"cuda:{LEFTOVER_GPUS[0]}"
-    assert int(picked.split(":")[1]) not in THINKING_GPUS
-
-
-def test_device_skips_a_shared_card_and_refuses_the_fence() -> None:
-    free = {0: 24000, 1: 24000, 2: 24000, 3: 24000, 4: 24000, 5: 17000}
-    assert clipstral_cuda_device(free) == "cuda:4"
+def test_in_process_load_is_refused() -> None:
     with pytest.raises(RuntimeError, match=GURU_NOCARD):
-        clipstral_cuda_device(
-            {0: 24000, 1: 24000, 2: 24000, 3: 24000, 4: 17000, 5: 17000}
-        )
+        get_clipstral_embedder()
 
 
 def test_refuses_to_write_the_colbert_collection() -> None:

@@ -4187,7 +4187,13 @@ class GaiusServicer(GaiusServiceServicer):
             generation = 0
 
             # Route to appropriate handler
-            if command == "reindex":
+            if command == "video":
+                from gaius.engine.video import run_video_command
+
+                result = await asyncio.to_thread(run_video_command, args or "")
+                message = str(result.get("message") or "video")
+
+            elif command == "reindex":
                 # Delegate to Reindex RPC
                 reindex_req = ReindexRequest(
                     kb_root=kb_root,

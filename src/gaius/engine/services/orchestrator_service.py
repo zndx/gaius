@@ -751,6 +751,12 @@ class OrchestratorService:
             return
         gpus = tuple(getattr(order, "gpus", ()) or ())
         if gpus and str(getattr(order, "start", "") or "") == "embed":
+            thinking_gpus = tuple(getattr(order, "thinking_gpus", ()) or ())
+            if thinking_gpus:
+                try:
+                    await self.start_endpoint("thinking", gpu_ids=list(thinking_gpus))
+                except Exception:
+                    logger.exception("start thinking on %s failed", thinking_gpus)
             await self._apply_embed_order(order)
             return
         tp = int(getattr(order, "tensor_parallel", 0) or 0)
@@ -779,7 +785,7 @@ class OrchestratorService:
             cfg.endpoint.tensor_parallel = tensor_parallel
 
     async def _apply_embed_order(self, order: Any) -> None:
-        """One embedder per leftover card. Declarative holders are evicted."""
+        """One vLLM embed server per GPU the activity assigned."""
         from gaius.engine.resources.gpu_occupancy import list_occupants
         from gaius.engine.services.coordination import (
             embed_card_decision,

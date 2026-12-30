@@ -104,7 +104,7 @@ def test_apply_model_order_starts_by_alias_and_gpu_ids() -> None:
     assert host._evicted_endpoints == {"thinking"}
 
 
-def test_embed_deploy_keeps_thinking_and_uses_leftover_cards() -> None:
+def test_embed_deploy_uses_the_activity_assignment_and_keeps_thinking() -> None:
     view = {
         "act-embed": {
             "state": "running",
@@ -113,6 +113,7 @@ def test_embed_deploy_keeps_thinking_and_uses_leftover_cards() -> None:
                 "gaius.endpoint.embed": "deploy",
                 "gaius.embed.model": "mistralai/Mistral-Multimodal-Embed-1B",
                 "gaius.embed.replicas": "2",
+                "gaius.embed.gpus": "4,5",
             },
         }
     }
@@ -125,9 +126,52 @@ def test_embed_deploy_keeps_thinking_and_uses_leftover_cards() -> None:
             precision="",
             tensor_parallel=1,
             replicas=2,
-            gpus=(5, 4),
+            gpus=(4, 5),
         )
     ]
+
+
+def test_video_activity_deploys_thinking_beside_two_embedders() -> None:
+    view = {
+        "act-video": {
+            "state": "running",
+            "postures": {
+                "gaius.endpoint.thinking": "deploy",
+                "gaius.endpoint.embed": "deploy",
+                "gaius.embed.model": "mistralai/Mistral-Multimodal-Embed-1B",
+                "gaius.embed.replicas": "2",
+                "gaius.thinking.gpus": "0,1,2,3",
+                "gaius.embed.gpus": "4,5",
+            },
+        }
+    }
+    assert model_orders(view) == [
+        ModelOrder(
+            activity_id="act-video",
+            stop=(),
+            start="embed",
+            model="mistralai/Mistral-Multimodal-Embed-1B",
+            precision="",
+            tensor_parallel=1,
+            replicas=2,
+            gpus=(4, 5),
+            thinking_gpus=(0, 1, 2, 3),
+        )
+    ]
+
+
+def test_embed_deploy_without_an_assignment_is_not_an_order() -> None:
+    view = {
+        "act-embed": {
+            "state": "running",
+            "postures": {
+                "gaius.endpoint.embed": "deploy",
+                "gaius.embed.model": "mistralai/Mistral-Multimodal-Embed-1B",
+                "gaius.embed.replicas": "2",
+            },
+        }
+    }
+    assert model_orders(view) == []
 
 
 def _occ(gpu: int, workload: str, command: str, memory: int = 8000) -> SimpleNamespace:
