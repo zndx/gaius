@@ -459,8 +459,12 @@ def kudu_rows(name: str, rows: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
             try:
                 day = datetime.strptime(bar, "%Y-%m-%d").replace(tzinfo=timezone.utc)
                 eh_bar = int(day.timestamp()) // 3600
-                ts_bar = int(day.timestamp() * 1_000_000_000)
+                ts_bar = int(day.timestamp() * 1_000_000_000) + i
             except ValueError:
+                eh_bar, ts_bar = eh, ts_ns
+            # Hot ranges cover a few days. An older session is recorded in
+            # the current hour; bar_date still names the session.
+            if abs(eh_bar - eh) > 4 * 24:
                 eh_bar, ts_bar = eh, ts_ns
             out.append(
                 (

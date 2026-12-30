@@ -371,6 +371,14 @@ async def _land_warehouse(
     from gaius.hx.fmp_warehouse import land_iceberg, land_kudu_async
 
     now = datetime.now(timezone.utc)
+    # The Kudu table keeps a short hot window. The covariance uses the
+    # history in memory. The warehouse row is the session the book was
+    # marked against, one bar per name.
+    latest: dict[str, tuple[str, float]] = {}
+    for symbol, bars in prices.items():
+        if symbol == CASH or not bars:
+            continue
+        latest[symbol] = max(bars, key=lambda item: item[0])
     eod = [
         {
             "symbol": symbol,
@@ -382,9 +390,7 @@ async def _land_warehouse(
             "volume": None,
             "as_of": now,
         }
-        for symbol, bars in prices.items()
-        if symbol != CASH
-        for bar_date, close in bars
+        for symbol, (bar_date, close) in latest.items()
     ]
     eod = await _eod_not_already_landed(eod)
     book_rows = [
