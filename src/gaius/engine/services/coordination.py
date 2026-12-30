@@ -323,6 +323,42 @@ class ModelOrder:
     start_thinking: bool = False
 
 
+# Claim leaves of RUNNING activities. None until the watcher has read
+# Signals. An empty set means Signals was read and nothing is in force.
+_in_force_queues: set[str] | None = None
+
+
+def observed_in_force_queues() -> set[str] | None:
+    if _in_force_queues is None:
+        return None
+    return set(_in_force_queues)
+
+
+def set_in_force_queues(queues: set[str] | None) -> None:
+    global _in_force_queues
+    _in_force_queues = None if queues is None else set(queues)
+
+
+def queues_in_force(activities: dict[str, Any]) -> set[str]:
+    """YuniKorn leaves a RUNNING activity is still claiming.
+
+    An ``interactive_session`` counts as ``agent-rtc`` even when the run
+    has not repeated the leaf. A catalogue row does not.
+    """
+    leaves: set[str] = set()
+    for activity in activities.values():
+        if activity.get("state") != "running":
+            continue
+        for claim in activity.get("claims") or []:
+            if isinstance(claim, dict) and claim.get("leaf"):
+                leaves.add(str(claim["leaf"]))
+        if str(activity.get("kind") or "") == "interactive_session":
+            leaves.add(AGENT_RTC_LEAF)
+        if str(activity.get("kind") or "") in DECISIONS_KINDS:
+            leaves.add("kind:decisions")
+    return leaves
+
+
 def imperative_leftover_held() -> bool:
     """True while an interactive deploy owns the leftover cards."""
     return _imperative_leftover
@@ -336,19 +372,24 @@ def set_imperative_leftover(held: bool) -> None:
 def holder_disposition(command: str, workload: str) -> str:
     """``imperative`` or ``declarative``.
 
-    Imperative is an interactive deployment already in force: thinking,
-    a decisions replica, or moshi for an AgentRTC session. Declarative is
-    the Airflow schedule: CLT, a standing embedder, anything else parked
-    by a cron tick. An interactive request may evict declarative work.
-    It does not evict another imperative holder.
+    Thinking is the baseline. Moshi is imperative only while Signals has a
+    running agent-rtc session. A decisions replica is imperative only while
+    a decisions activity is running. Until Signals has been read, a live
+    moshi or d3 process is left alone. After that reading, a process with
+    no running workload is scheduled residue and may be evicted.
     """
-    if workload == "thinking" or workload == "d3" or str(workload).startswith("d3-flash"):
-        return "imperative"
     text = (command or "").lower()
-    if any(mark in text for mark in ("moshi", "d3_server")):
+    queues = observed_in_force_queues()
+    if workload == "thinking" or ("vllm" in text and "embed" not in text):
         return "imperative"
-    if "vllm" in text and "embed" not in text:
-        return "imperative"
+    if "moshi" in text:
+        if queues is None or AGENT_RTC_LEAF in queues:
+            return "imperative"
+        return "declarative"
+    if workload == "d3" or str(workload).startswith("d3-flash") or "d3_server" in text:
+        if queues is None or "kind:decisions" in queues:
+            return "imperative"
+        return "declarative"
     return "declarative"
 
 
@@ -1209,6 +1250,7 @@ class CoordinationWatcher:
                 self._cede(alias, self.view.activities[aid])
         for a, transition in transitions:
             self._publish(a, transition, by_activity.get(str(a.get("activity_id") or ""), []), at_ns)
+        set_in_force_queues(queues_in_force(self.view.activities))
         self._reconcile_models()
         self._converge_deployment()
 

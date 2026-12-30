@@ -57,38 +57,73 @@ def live_lease_holder_pids(lease_dir: Path | None = None) -> set[int]:
     return holders
 
 
-def live_foreign_leased_gpu_ids(
-    own_project: str = "gaius", lease_dir: Path | None = None
-) -> set[int]:
-    """Return GPU ids held by live leases of OTHER projects.
-
-    The allocator must not place endpoints on GPUs a sibling engine has
-    leased — the sibling's (possibly tensor-parallel) workers occupy that
-    VRAM even though gaius records no allocation there, so vLLM startup
-    would fail at engine-core init. Stale leases (dead holder pid) and
-    ``own_project`` leases are ignored. A missing/unreadable lease dir or
-    payload degrades to the historical lease-blind behavior (empty set).
-    """
-    leased: set[int] = set()
+def _lease_payloads(lease_dir: Path | None = None) -> list[dict]:
     directory = _lease_dir(lease_dir)
     try:
         owner_files = sorted(directory.glob("*.owner.json"))
     except OSError:
-        return leased
-
+        return []
+    payloads: list[dict] = []
     for owner_file in owner_files:
         try:
             payload = json.loads(owner_file.read_text())
-            pid = int(payload["pid"])
-            gpus = [int(g) for g in payload.get("gpus", [])]
+            payload["pid"] = int(payload["pid"])
+            payload["gpus"] = [int(g) for g in payload.get("gpus", [])]
         except (OSError, ValueError, KeyError, TypeError) as e:
             logger.warning(f"Ignoring malformed GPU lease {owner_file}: {e}")
             continue
+        payloads.append(payload)
+    return payloads
+
+
+def live_foreign_leased_gpu_ids(
+    own_project: str = "gaius",
+    lease_dir: Path | None = None,
+    in_force_queues: set[str] | None = None,
+) -> set[int]:
+    """GPUs a live foreign lease holds.
+
+    A dead holder does not count. When ``in_force_queues`` is set, a live
+    holder counts only if its ``queue`` is one of those leaves. That set is
+    the running Signals workload profile. A supervisor left behind after
+    agent-rtc ends does not keep the card. ``None`` means the caller has
+    not read Signals yet, so every live foreign lease still counts.
+    """
+    leased: set[int] = set()
+    for payload in _lease_payloads(lease_dir):
         if payload.get("project") == own_project:
             continue
-        if Path(f"/proc/{pid}").is_dir():
-            leased.update(gpus)
+        if not Path(f"/proc/{int(payload['pid'])}").is_dir():
+            continue
+        queue = str(payload.get("queue") or "")
+        if in_force_queues is not None and queue not in in_force_queues:
+            continue
+        leased.update(payload["gpus"])
     return leased
+
+
+def unbacked_lease_holders(
+    in_force_queues: set[str],
+    own_project: str = "gaius",
+    lease_dir: Path | None = None,
+) -> list[tuple[int, str]]:
+    """Live foreign holders whose queue is not a running Signals workload.
+
+    Each item is ``(pid, queue)``. The caller stops the process. The lease
+    file is not authority once Signals says that workload is not running.
+    """
+    holders: list[tuple[int, str]] = []
+    for payload in _lease_payloads(lease_dir):
+        if payload.get("project") == own_project:
+            continue
+        pid = int(payload["pid"])
+        if not Path(f"/proc/{pid}").is_dir():
+            continue
+        queue = str(payload.get("queue") or "")
+        if queue in in_force_queues:
+            continue
+        holders.append((pid, queue))
+    return holders
 
 
 def _ppid_of(pid: int) -> int | None:

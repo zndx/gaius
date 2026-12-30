@@ -675,6 +675,21 @@ class OrchestratorService:
         from gaius.engine.resources.gpu_occupancy import list_occupants, terminate_occupant
 
         occupants = await asyncio.to_thread(list_occupants)
+        from gaius.engine.resources.gpu_leases import unbacked_lease_holders
+        from gaius.engine.services.coordination import observed_in_force_queues
+
+        in_force = observed_in_force_queues()
+        if in_force is not None:
+            for pid, queue in await asyncio.to_thread(unbacked_lease_holders, in_force):
+                try:
+                    await asyncio.to_thread(terminate_occupant, pid)
+                    logger.info(
+                        "stopped lease holder pid %s; Signals has no running workload on %s",
+                        pid,
+                        queue or "(no queue)",
+                    )
+                except Exception:
+                    logger.exception("stop unbacked lease holder pid %s failed", pid)
         if "moshi" not in required:
             for occ in occupants:
                 if "moshi" not in occ.command.lower():

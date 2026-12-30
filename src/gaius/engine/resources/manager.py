@@ -113,7 +113,11 @@ class ResourceManager:
             if alloc.state not in (AllocationState.FAILED, AllocationState.RELEASING):
                 allocated_gpus.update(alloc.gpu_ids)
 
-        foreign_leased = live_foreign_leased_gpu_ids()
+        from gaius.engine.services.coordination import observed_in_force_queues
+
+        foreign_leased = live_foreign_leased_gpu_ids(
+            in_force_queues=observed_in_force_queues()
+        )
         if foreign_leased:
             logger.debug(f"GPUs {sorted(foreign_leased)} held by cross-project leases")
 

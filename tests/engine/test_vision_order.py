@@ -175,10 +175,27 @@ def test_a_free_leftover_card_is_taken() -> None:
 
 
 def test_scheduled_work_yields_and_an_interactive_holder_does_not() -> None:
+    from gaius.engine.services.coordination import set_in_force_queues
+
     clt = _occ(4, "clt", "python -m gaius.engine.services.clt_worker")
     moshi = _occ(5, "resident-9", "/home/rch/.cargo/bin/moshi-server worker")
     assert embed_card_decision(4, [clt]) == "reclaim"
-    assert embed_card_decision(5, [moshi]) == "wait"
+    set_in_force_queues({"root.internal.inference.agent-rtc"})
+    try:
+        assert embed_card_decision(5, [moshi]) == "wait"
+    finally:
+        set_in_force_queues(None)
+
+
+def test_moshi_without_a_running_session_is_residue() -> None:
+    from gaius.engine.services.coordination import set_in_force_queues
+
+    moshi = _occ(5, "resident-9", "/home/rch/.cargo/bin/moshi-server worker")
+    set_in_force_queues(set())
+    try:
+        assert embed_card_decision(5, [moshi]) == "reclaim"
+    finally:
+        set_in_force_queues(None)
 
 
 def test_thinking_on_a_leftover_card_is_not_taken() -> None:

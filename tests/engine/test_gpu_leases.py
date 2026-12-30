@@ -7,7 +7,9 @@ import subprocess
 from gaius.engine.resources.gpu_leases import (
     _ppid_of,
     lease_holder_protecting,
+    live_foreign_leased_gpu_ids,
     live_lease_holder_pids,
+    unbacked_lease_holders,
 )
 
 
@@ -33,6 +35,43 @@ class TestLiveLeaseHolderPids:
 
     def test_missing_dir_empty(self, tmp_path):
         assert live_lease_holder_pids(tmp_path / "nope") == set()
+
+
+class TestWorkloadBackedLeases:
+    def test_a_live_lease_without_a_running_workload_does_not_hold_the_card(self, tmp_path):
+        (tmp_path / "gpu-5.owner.json").write_text(
+            json.dumps(
+                {
+                    "pid": os.getpid(),
+                    "project": "hermes",
+                    "gpus": [5],
+                    "queue": "root.internal.inference.agent-rtc",
+                    "workload_id": "hermes-agent-rtc",
+                }
+            )
+        )
+        assert live_foreign_leased_gpu_ids("gaius", tmp_path, in_force_queues=set()) == set()
+        assert unbacked_lease_holders(set(), "gaius", tmp_path) == [
+            (os.getpid(), "root.internal.inference.agent-rtc")
+        ]
+
+    def test_a_running_agent_rtc_workload_keeps_the_lease(self, tmp_path):
+        (tmp_path / "gpu-5.owner.json").write_text(
+            json.dumps(
+                {
+                    "pid": os.getpid(),
+                    "project": "hermes",
+                    "gpus": [5],
+                    "queue": "root.internal.inference.agent-rtc",
+                }
+            )
+        )
+        held = live_foreign_leased_gpu_ids(
+            "gaius",
+            tmp_path,
+            in_force_queues={"root.internal.inference.agent-rtc"},
+        )
+        assert held == {5}
 
 
 class TestAncestry:
