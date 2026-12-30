@@ -1,9 +1,11 @@
-"""Agenda emit: upsert by slug, intent routing, no raise on bad root."""
+"""Agenda emit: upsert by slug, intent routing, fail on a missing root."""
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
+
+import pytest
 
 from gaius.engine.services.agenda_emit import (
     backfill_surfaces,
@@ -228,7 +230,10 @@ def test_prospects_watch_is_a_conclusion_not_an_empty_book(tmp_path: Path) -> No
     assert "SLB HOLD" in item.body
     assert "MTN" in item.body
     assert "nothing to book" not in item.body
-    assert "No action warranted" in item.body
+    assert "No action warranted" not in item.body
+    assert "Review" in item.body
+    assert "SLB" in item.body
+    assert "Paper boundary only" in item.body
 
 
 def test_backfill_is_idempotent(tmp_path: Path) -> None:
@@ -249,9 +254,9 @@ def test_backfill_is_idempotent(tmp_path: Path) -> None:
     assert watch.intent == "reminder"
 
 
-def test_emit_bad_root_does_not_raise(tmp_path: Path) -> None:
+def test_emit_bad_root_raises(tmp_path: Path) -> None:
     missing = tmp_path / "nope"
-    assert (
+    with pytest.raises(RuntimeError, match="NOKB"):
         emit(
             kind="note",
             title="x",
@@ -259,5 +264,3 @@ def test_emit_bad_root_does_not_raise(tmp_path: Path) -> None:
             now=datetime(2026, 8, 16, tzinfo=timezone.utc),
             root=missing,
         )
-        is None
-    )

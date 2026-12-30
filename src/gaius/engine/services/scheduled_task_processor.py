@@ -1043,11 +1043,33 @@ class ScheduledTaskProcessor(BaseDaemon):
                     from gaius.flows.prospects.publish import record_availability
 
                     from gaius.engine.services.agenda_emit import emit_prospects_watch
+                    from gaius.engine.services.rebalance import tape_headlines
 
+                    headlines = await tape_headlines(self._pool)
+                    if not headlines and self._pool is not None:
+                        from datetime import datetime, timezone
+
+                        from gaius.engine.services.sla_escalation import (
+                            escalation_level,
+                            note_breach,
+                        )
+
+                        async with self._pool.acquire() as conn:
+                            newest = await conn.fetchval(
+                                "SELECT max(created_at) FROM buffer_entries "
+                                "WHERE buffer = 'prospects'"
+                            )
+                        if newest is None:
+                            age_h = 24.0 * 21
+                        else:
+                            now = datetime.now(timezone.utc)
+                            ts = newest if newest.tzinfo else newest.replace(tzinfo=timezone.utc)
+                            age_h = max(0.0, (now - ts).total_seconds() / 3600.0)
+                        note_breach("fmp-roll", escalation_level(age_h))
                     emit_prospects_watch(
                         reason=str(result.get("reason") or "no new filings"),
                         stances=_prospects_stances(),
-                        headlines=[],
+                        headlines=headlines,
                     )
                     avail = record_availability(
                         reason=str(result.get("reason") or "no new filings")

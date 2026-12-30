@@ -336,10 +336,9 @@ def emit_prospects_watch(
 ) -> AgendaItem | None:
     """Book the no-update-work readout: standing calls vs the 36h tape.
 
-    A check that finds no filing work must still inform rebalancing —
-    'all quiet, no action warranted' is a conclusion, 'nothing to book'
-    is not. Data comes from the fmp_roll durable buffer; do not invent
-    items the clocks did not produce.
+    A check that finds no filing work must still state a paper boundary
+    from the fmp_roll tape. An empty window is not a hold. Do not invent
+    rows the clock did not write.
     """
     now = datetime.now(timezone.utc)
 
@@ -385,14 +384,31 @@ def emit_prospects_watch(
             for h in general_items
         )
         parts.append("")
-    if not watch_items and not general_items:
+    from gaius.engine.services.rebalance import paper_rebalance
+
+    boundary = paper_rebalance(headlines)
+    if not headlines:
         parts.append(
-            "The market buffer held no watchlist items in the last 36h — "
-            "if this persists, check the fmp_roll clock (/health).\n"
+            "No rebalance call. The prospects buffer has no rows in the "
+            "decision window, so hold would be a guess.\n"
         )
-    parts.append(
-        "No action warranted from the tape alone; filings drive re-synthesis."
-    )
+    else:
+        if boundary["review"]:
+            parts.append(
+                "Review (paper, from 8-K, insider, congress, or M&A on the tape): "
+                + ", ".join(boundary["review"])
+                + ".\n"
+            )
+        if boundary["hold"]:
+            parts.append(
+                "Hold (paper, tape in the window and none of those events): "
+                + ", ".join(boundary["hold"])
+                + ".\n"
+            )
+        parts.append(
+            "Paper boundary only. No weight and no order. "
+            "As-of is the row time on each line above.\n"
+        )
 
     return upsert(
         kind="note",
