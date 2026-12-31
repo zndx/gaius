@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
+from gaius.engine.services.ontology_buffer.agent import agent_refine, menu_for
 from gaius.engine.services.ontology_buffer.hermit import hermit_reasoner
 from gaius.engine.services.ontology_buffer.manchester import document, printing
 from gaius.engine.services.ontology_buffer.models import (
@@ -16,11 +18,10 @@ from gaius.engine.services.ontology_buffer.models import (
 )
 from gaius.engine.services.ontology_buffer.register import DualRegister
 from gaius.engine.services.ontology_buffer.rings import RING_ORDER, RawRing
-from gaius.engine.services.ontology_buffer.structure import structure_claim
 from gaius.engine.services.ontology_buffer.verify import instances_of, merge, verify_render
 
 
-def advance_schema(
+async def advance_schema(
     entries: list[RawEntry],
     *,
     register: DualRegister | None = None,
@@ -28,33 +29,57 @@ def advance_schema(
     disjoint: set[tuple[str, str]] | None = None,
     reasoner: Callable | None = None,
     slicer: Callable[[RawEntry], None] | None = None,
+    structurer: Callable | None = None,
+    complete: Callable | None = None,
     now: datetime | None = None,
     render_now: bool = False,
 ) -> tuple[DualRegister, list[Quarantine]]:
-    """Sample by salience into the append lane. Render the frozen lane.
+    """Sample by salience. The agent expresses each frozen claim, then refines it.
 
-    A missing reasoner raises and does not swap. ``render_now`` commits the
-    lane that was just frozen so one pass can produce a schema.
+    ``structurer(claim, menu)`` may be sync or async. When it is omitted, the
+    heavy local model runs both passes. A missing reasoner does not swap.
     """
     moment = now or datetime.now(timezone.utc)
     register = register or DualRegister()
     rings = _rings(entries, slicer)
     pairs = disjoint or set()
     checker = reasoner if reasoner is not None else hermit_reasoner
-    quarantined = _commit(register, index, pairs, checker, moment) if register.render_lane else []
+    writer = structurer or _default_structurer(complete)
+    quarantined = (
+        await _commit(register, index, pairs, checker, writer, moment)
+        if register.render_lane else []
+    )
     register.sample(rings)
     if not register.render_lane and register.append_lane:
         register.freeze()
     if render_now and register.render_lane:
-        quarantined.extend(_commit(register, index, pairs, checker, moment))
+        quarantined.extend(await _commit(register, index, pairs, checker, writer, moment))
     return register, quarantined
 
 
-def _commit(register, index, disjoint, reasoner, moment) -> list[Quarantine]:
+def _default_structurer(complete: Callable | None):
+    if complete is None:
+        from gaius.engine.services.ontology_buffer.agent import GURU_AGENT
+
+        async def _missing(_claim, _menu):
+            raise RuntimeError(f"{GURU_AGENT}\n  no complete callable was given")
+
+        return _missing
+
+    async def _write(claim, menu):
+        return await agent_refine(claim, menu, complete=complete)
+
+    return _write
+
+
+async def _commit(register, index, disjoint, reasoner, structurer, moment) -> list[Quarantine]:
     quarantined: list[Quarantine] = []
     admitted = []
     for claim in list(register.render_lane):
-        structured = structure_claim(claim, index)
+        menu = menu_for(claim.text, index)
+        structured = structurer(claim, menu)
+        if inspect.isawaitable(structured):
+            structured = await structured
         if isinstance(structured, Quarantine):
             quarantined.append(structured)
         else:

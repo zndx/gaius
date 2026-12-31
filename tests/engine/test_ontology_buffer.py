@@ -1,12 +1,14 @@
-"""The rings are the buffer. Salience retains. HermiT gates the schema."""
+"""The rings are the buffer. An agent writes the SDG form. HermiT gates it."""
 
+import asyncio
 from datetime import datetime, timezone
 
 import pytest
 
+from gaius.engine.services.ontology_buffer.agent import accept_proposal
 from gaius.engine.services.ontology_buffer.cycle import advance_schema, schema_passages, write_printing
 from gaius.engine.services.ontology_buffer.manchester import printing
-from gaius.engine.services.ontology_buffer.models import ClassRef, Instance, RawEntry
+from gaius.engine.services.ontology_buffer.models import ClassRef, Claim, Instance, Quarantine, RawEntry
 from gaius.engine.services.ontology_buffer.register import DualRegister
 from gaius.engine.services.ontology_buffer.rings import RING_ORDER, RawRing
 from gaius.engine.services.ontology_buffer.verify import verify_render
@@ -38,29 +40,85 @@ def test_a_ring_will_not_drop_an_unsliced_entry() -> None:
     assert {item.id for item in ring.entries} == {"keep", "new"}
 
 
+def _agent(claim: Claim, menu: list[ClassRef]) -> Claim | Quarantine:
+    if "decline" in claim.text:
+        return Quarantine(claim.source_id, claim.buffer, claim.text, "declined")
+    ref = menu[0]
+    claim.class_iri = ref.iri
+    claim.class_label = ref.label
+    claim.narrative = f"The organic farmland note is a {ref.label}. Cash flow stays in view."
+    return claim
+
+
 def test_unknown_prose_is_quarantined_and_the_schema_stays_empty() -> None:
-    register, quarantined = advance_schema(
-        [_entry("prospects", "nothing in the vocabulary", 0.8)],
+    register, quarantined = asyncio.run(advance_schema(
+        [_entry("prospects", "please decline this sample", 0.8)],
         index=[PROSPECT],
         reasoner=lambda _instances: None,
+        structurer=_agent,
         render_now=True,
-    )
+    ))
     assert register.schema.instances == []
     assert quarantined and quarantined[0].source_id == "prospects"
 
 
+def test_two_passes_keep_the_refined_narrative() -> None:
+    from gaius.engine.services.ontology_buffer.agent import agent_refine
+
+    async def _complete(prompt: str) -> str:
+        if "Draft narrative" in prompt:
+            return (
+                '{"class_iri":"https://signals.zndx.org/sdg#ProspectRole",'
+                '"narrative":"Organic farmland funded as a cash-flow ETF is a prospect, and the second pass keeps the farm."}'
+            )
+        return (
+            '{"class_iri":"https://signals.zndx.org/sdg#ProspectRole",'
+            '"narrative":"Organic farmland is a prospect."}'
+        )
+
+    claim = Claim("s", "prospects", "Organic farmland and a cash-flow ETF.", NOW, 0.6)
+    result = asyncio.run(agent_refine(claim, [PROSPECT], complete=_complete))
+    assert isinstance(result, Claim)
+    assert "second pass" in result.narrative
+    assert "farmland" in result.narrative
+
+
+def test_the_agent_can_name_a_class_the_harvest_did_not_spell() -> None:
+    refused = accept_proposal(
+        Claim("s", "prospects", "Organic farmland and a cash-flow ETF.", NOW, 0.6),
+        [PROSPECT],
+        '{"class_iri":"https://signals.zndx.org/sdg#ProspectRole","narrative":"A prospect."}',
+    )
+    assert isinstance(refused, Quarantine)
+    admitted = accept_proposal(
+        Claim("s", "prospects", "Organic farmland and a cash-flow ETF.", NOW, 0.6),
+        [PROSPECT],
+        '{"class_iri":"https://signals.zndx.org/sdg#ProspectRole",'
+        '"narrative":"Organic farmland funded like a cash-flow ETF is a prospect."}',
+    )
+    assert isinstance(admitted, Claim)
+    assert "farmland" in admitted.narrative
+    minted = accept_proposal(
+        Claim("s", "prospects", "Organic farmland and a cash-flow ETF.", NOW, 0.6),
+        [PROSPECT],
+        '{"class_iri":"https://example.test#Invented","narrative":"Organic farmland is a prospect."}',
+    )
+    assert isinstance(minted, Quarantine)
+
+
 def test_a_consistent_render_keeps_the_narrative_around_the_class() -> None:
-    register, quarantined = advance_schema(
-        [_entry("prospects", "A prospect in the biotech sleeve.", 0.7)],
+    register, quarantined = asyncio.run(advance_schema(
+        [_entry("prospects", "Organic farmland and a cash-flow ETF.", 0.7)],
         index=[PROSPECT],
         reasoner=lambda _instances: None,
+        structurer=_agent,
         render_now=True,
-    )
+    ))
     assert quarantined == []
     item = register.schema.instances[0]
     assert item.class_iri == PROSPECT.iri
     assert "prospect" in item.narrative.casefold()
-    assert "biotech" in item.narrative.casefold()
+    assert "farmland" in item.narrative.casefold()
     page = printing(register.schema.instances)
     assert "source: slice:prospects" in page
     assert "landscape.md" not in page
