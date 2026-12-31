@@ -44,12 +44,11 @@ https://signals.zndx.org/sdg/aperture#<id>, a class from schema/MENU.md, the
 fact sdg:effectiveDuring pointing at a temporal region, and an rdfs:comment
 that keeps the harvested facts in sentences and uses the class label as ordinary words.
 Do not mint a class. List any sample you cannot express in QUARANTINE.md.
-Write SALIENCE.md. Salience is your judgment that this sample should be attended
-now instead of something already in the schema or in the other samples. It is not
-a default, not the length of the text, and not the mere presence of a ticker.
-For each id give a score from 0 to 1, name what it competes with, and give a reason
-of at least a sentence. A score with no reason is discarded, and an individual
-with no judgment is not admitted.
+Read salience/RUBRIC.md before you score anything. Write one file per sample at
+salience/judgments/<id>.md with score, competes_with, and reason. A score with no
+reason is discarded, and an individual with no judgment is not admitted.
+When a judgment shows the rubric did not separate two samples, revise RUBRIC.md
+and leave the earlier judgment files in place.
 
 Scratchpad:
 {forge}
@@ -57,7 +56,8 @@ Scratchpad:
 
 REPAIR_PROMPT = """HermiT rejected schema/schema.omn. The report is in HERMIT.md.
 Repair schema/schema.omn. Keep classes inside schema/MENU.md. Keep the harvested
-facts in the comments. Do not mint a class.
+facts in the comments. Do not mint a class. Do not delete salience/RUBRIC.md or
+earlier files under salience/judgments/.
 
 Scratchpad:
 {forge}
@@ -123,6 +123,7 @@ def materialize(
     menu_lines = ["# Closed classes", ""]
     menu_lines.extend(f"- {ref.label} — {ref.iri}" for ref in menu)
     (forge / "schema" / "MENU.md").write_text("\n".join(menu_lines) + "\n", encoding="utf-8")
+    _ensure_salience(forge)
     omn = forge / "schema" / "schema.omn"
     if not omn.exists():
         omn.write_text(
@@ -267,36 +268,51 @@ class SalienceJudgment:
         self.reason = reason
 
 
+RUBRIC = """# Salience rubric
+
+Salience is the claim that this sample should be attended now instead of
+something the schema, or another sample in this forge, already holds.
+
+- Score 0 when the sample does not change what is attended.
+- Score 1 when the schema is empty or wrong without it.
+- Name what the sample competes with. A score without that name is discarded.
+- Length, recency, and the mere presence of a ticker are not salience.
+- Revise this rubric when a judgment shows it did not separate two samples.
+  Leave earlier judgment files in place.
+"""
+
+
+def _ensure_salience(forge: Path) -> None:
+    """The rubric survives later materializations. Judgments accumulate beside it."""
+    folder = forge / "salience"
+    (folder / "judgments").mkdir(parents=True, exist_ok=True)
+    rubric = folder / "RUBRIC.md"
+    if not rubric.exists():
+        rubric.write_text(RUBRIC, encoding="utf-8")
+
+
 def read_judgments(forge: Path) -> dict[str, SalienceJudgment]:
-    """Judgments the ACP session wrote. A bare score does not count."""
-    path = forge / "SALIENCE.md"
-    if not path.is_file():
+    """Judgments the ACP session wrote under salience/judgments. A bare score does not count."""
+    folder = forge / "salience" / "judgments"
+    if not folder.is_dir():
         return {}
     found: dict[str, SalienceJudgment] = {}
-    current: dict[str, str] = {}
-
-    def _flush() -> None:
-        ident = current.get("id", "").strip()
-        reason = " ".join(current.get("reason", "").split())
-        competes = " ".join(current.get("competes_with", "").split())
-        try:
-            score = float(current.get("score", ""))
-        except ValueError:
-            current.clear()
-            return
-        if ident and competes and len(reason) >= 40 and 0.0 <= score <= 1.0:
-            found[ident] = SalienceJudgment(ident, score, competes, reason)
-        current.clear()
-
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.startswith("## "):
-            _flush()
-            current["id"] = line[3:].strip()
-            continue
-        if ":" in line and current.get("id"):
+    for path in sorted(folder.glob("*.md")):
+        fields: dict[str, str] = {}
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if ":" not in line:
+                continue
             key, value = line.split(":", 1)
-            current[key.strip()] = value.strip()
-    _flush()
+            fields[key.strip()] = value.strip()
+        ident = fields.get("id") or path.stem
+        reason = " ".join(fields.get("reason", "").split())
+        competes = " ".join(fields.get("competes_with", "").split())
+        try:
+            score = float(fields.get("score", ""))
+        except ValueError:
+            continue
+        if competes and len(reason) >= 40 and 0.0 <= score <= 1.0:
+            found[ident] = SalienceJudgment(ident, score, competes, reason)
     return found
 
 

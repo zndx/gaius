@@ -246,8 +246,9 @@ def test_the_session_may_repair_once_and_a_kb_note_stays_on_the_lane(tmp_path) -
             forge = tmp_path / "current" / "aperture" / "forge"
             body = omn_bad if self.prompts == 1 else omn_good
             (forge / "schema" / "schema.omn").write_text(body, encoding="utf-8")
-            (forge / "SALIENCE.md").write_text(
-                "## farm\n"
+            (forge / "salience" / "judgments").mkdir(parents=True, exist_ok=True)
+            (forge / "salience" / "judgments" / "farm.md").write_text(
+                "id: farm\n"
                 "score: 0.82\n"
                 "competes_with: the held energy names already in the schema\n"
                 "reason: The farmland note is not attended yet and it changes which real asset the schema holds.\n",
@@ -299,8 +300,9 @@ def test_a_second_hermit_rejection_does_not_swap(tmp_path) -> None:
             self.prompts += 1
             forge = tmp_path / "current" / "aperture" / "forge"
             (forge / "schema" / "schema.omn").write_text(omn, encoding="utf-8")
-            (forge / "SALIENCE.md").write_text(
-                "## farm\n"
+            (forge / "salience" / "judgments").mkdir(parents=True, exist_ok=True)
+            (forge / "salience" / "judgments" / "farm.md").write_text(
+                "id: farm\n"
                 "score: 0.4\n"
                 "competes_with: the farmland note already staged in the schema\n"
                 "reason: The note repeats an asset the schema already attends and should not displace it.\n",
@@ -332,14 +334,25 @@ def test_a_reasoned_salience_is_what_the_schema_keeps(tmp_path) -> None:
     entry = RawEntry("farm", "prospects", "Organic farmland and a cash-flow ETF.", NOW, 0.0)
     forge = materialize(tmp_path, [entry], [PROSPECT])
     assert "unjudged" in (forge / "rings" / "prospects" / "farm.md").read_text(encoding="utf-8")
-    (forge / "SALIENCE.md").write_text(
-        "## farm\nscore: 0.9\ncompetes_with: nothing\nreason: short\n"
-        "## farm\nscore: 0.82\n"
+    rubric = forge / "salience" / "RUBRIC.md"
+    assert "instead of" in rubric.read_text(encoding="utf-8")
+    rubric.write_text(rubric.read_text(encoding="utf-8") + "\nA farmland note competes with held energy names.\n", encoding="utf-8")
+    judgments_dir = forge / "salience" / "judgments"
+    (judgments_dir / "short.md").write_text(
+        "id: short\nscore: 0.9\ncompetes_with: nothing\nreason: short\n",
+        encoding="utf-8",
+    )
+    (judgments_dir / "farm.md").write_text(
+        "id: farm\nscore: 0.82\n"
         "competes_with: the held energy names\n"
         "reason: The farmland note changes which real asset the schema attends.\n",
         encoding="utf-8",
     )
-    judgments = read_judgments(forge)
+    again = materialize(tmp_path, [entry], [PROSPECT])
+    assert "farmland note competes" in (again / "salience" / "RUBRIC.md").read_text(encoding="utf-8")
+    assert (again / "salience" / "judgments" / "farm.md").is_file()
+    judgments = read_judgments(again)
+    assert "short" not in judgments
     assert judgments["farm"].score == 0.82
     (forge / "schema" / "schema.omn").write_text(
         "Individual: <https://signals.zndx.org/sdg/aperture#farm>\n"
