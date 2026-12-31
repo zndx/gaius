@@ -368,6 +368,48 @@ def _score(raw: str | None) -> float:
         return 0.0
 
 
+def emit_forge_activity(kind: str, text: str, *, tracer=None) -> None:
+    """One finished span per harness event, so a collector can read it while the session is open.
+
+    MetaBot streams each tool step to its client as it happens. This is the same
+    shape in OTel: a short span, ended immediately, not a log line waiting for
+    the prompt to return. A later surface can tail the OTLP stream.
+    """
+    from opentelemetry import trace
+
+    active = tracer or trace.get_tracer("gaius.forge")
+    with active.start_as_current_span("gaius.forge.activity") as span:
+        span.set_attribute("gaius.forge.kind", kind)
+        span.set_attribute("gaius.forge.text", text[:8192])
+        span.set_attribute("gaius.forge.surface", "harvest")
+
+
+def activity_callback(forge: Path):
+    """Record harness thinking and tool activity while a harvest session runs."""
+    import logging
+    from datetime import datetime, timezone
+
+    log = logging.getLogger("gaius.ontology_buffer.forge")
+    path = forge / "activity.md"
+
+    async def _write(kind: str, text: str) -> None:
+        stamp = datetime.now(timezone.utc).isoformat()
+        line = f"{stamp} {kind}: {text}\n"
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(line)
+        log.info("forge %s: %s", kind, text[:240].replace("\n", " "))
+        try:
+            emit_forge_activity(kind, text)
+        except Exception as exc:
+            log.warning("forge otel emit failed: %s", exc)
+
+    path.write_text(
+        f"# Forge activity\n\nOpened {datetime.now(timezone.utc).isoformat()}\n\n",
+        encoding="utf-8",
+    )
+    return _write
+
+
 def _fill(template: str, forge: Path) -> str:
     return (
         template.replace("{forge}", str(forge))

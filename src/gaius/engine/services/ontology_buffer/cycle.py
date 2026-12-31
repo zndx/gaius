@@ -81,7 +81,7 @@ async def _acp_forge(entries, register, index, reasoner, session, forge_root):
     )
     own = session is None
     if own:
-        session = await _open_session()
+        session = await _open_session(forge)
     try:
         instances, quarantined = await forge_session(forge, session, reasoner)
     finally:
@@ -98,11 +98,11 @@ async def _acp_forge(entries, register, index, reasoner, session, forge_root):
     return register, quarantined
 
 
-async def _open_session():
+async def _open_session(forge):
     import os
 
     from gaius.acp.client import ACPConfig, GaiusACPClient, load_acp_agent_selection
-    from gaius.engine.services.ontology_buffer.forge import forge_harness_key
+    from gaius.engine.services.ontology_buffer.forge import activity_callback, forge_harness_key
     from gaius.engine.services.ontology_buffer.agent import GURU_AGENT
 
     try:
@@ -114,6 +114,7 @@ async def _open_session():
         agent=key,
         working_directory=str(repo),
         github_repo="",
+        stream_callback=activity_callback(forge),
     ))
     try:
         await client.connect()

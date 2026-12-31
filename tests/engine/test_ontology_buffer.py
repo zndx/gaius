@@ -477,6 +477,32 @@ def test_a_reason_may_omit_the_schema() -> None:
     assert "schema/schema.omn" in FORGE_PROMPT
 
 
+def test_forge_activity_is_an_otel_span_while_the_session_runs(tmp_path) -> None:
+    import asyncio
+
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from gaius.engine.services.ontology_buffer.forge import activity_callback, emit_forge_activity
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer = provider.get_tracer("gaius.forge")
+    emit_forge_activity("thought", "The farmland stretch should be attended.", tracer=tracer)
+    spans = exporter.get_finished_spans()
+    assert spans[-1].name == "gaius.forge.activity"
+    assert spans[-1].attributes["gaius.forge.kind"] == "thought"
+    assert "farmland" in spans[-1].attributes["gaius.forge.text"]
+    forge = tmp_path / "forge"
+    forge.mkdir()
+    callback = activity_callback(forge)
+    asyncio.run(callback("tool_start", "[TOOL] search_settled_observations"))
+    text = (forge / "activity.md").read_text(encoding="utf-8")
+    assert "tool_start: [TOOL] search_settled_observations" in text
+
+
 def test_structuring_does_not_call_scheduler_complete() -> None:
     root = Path(__file__).resolve().parents[2] / "src" / "gaius" / "engine" / "services" / "ontology_buffer"
     text = "\n".join(path.read_text(encoding="utf-8") for path in root.glob("*.py"))

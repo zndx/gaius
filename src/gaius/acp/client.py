@@ -928,7 +928,7 @@ class GaiusACPClient:
                     - "tool_progress": Tool execution progress
                     - "tool_update": Tool call result
                     """
-                    logger.debug(f"Session update: {type(update).__name__}")
+                    logger.info("ACP %s", type(update).__name__)
                     callback = self._parent.config.stream_callback
 
                     # Handle agent message chunks (the actual response text)
@@ -954,16 +954,17 @@ class GaiusACPClient:
                     elif isinstance(update, AgentThoughtChunk):
                         if hasattr(update, 'content') and isinstance(update.content, TextContentBlock):
                             text = update.content.text
-                            if text and callback:
-                                await callback("thought", text)
-                            logger.debug(f"Thought chunk: {text[:50] if text else '(empty)'}...")
+                            if text:
+                                logger.info("ACP thought: %s", text[:240].replace("\n", " "))
+                                if callback:
+                                    await callback("thought", text)
 
                     # Handle tool call start
                     elif isinstance(update, ToolCallStart):
                         tool_name = getattr(update, 'title', 'unknown')
+                        logger.info("ACP tool: %s", tool_name)
                         if callback:
                             await callback("tool_start", f"[TOOL] {tool_name}")
-                        logger.debug(f"Tool start: {tool_name}")
 
                     # Handle tool call progress
                     elif isinstance(update, ToolCallProgress):
@@ -974,8 +975,9 @@ class GaiusACPClient:
                     # Handle tool call update (result)
                     elif isinstance(update, ToolCallUpdate):
                         # Tool results can be large, just note completion
+                        logger.info("ACP tool complete")
                         if callback:
-                            await callback("tool_update", "✓ Tool complete")
+                            await callback("tool_update", "Tool complete")
 
                 def get_response(self) -> str:
                     """Get accumulated response and clear buffer."""
