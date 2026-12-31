@@ -1371,9 +1371,14 @@ class ScheduledTaskProcessor(BaseDaemon):
 
         self.register_handler("portfolio_cycle", handle_portfolio_cycle)
 
+        async def _observe_after_harvest(pool, buffer: str, result: dict) -> dict:
+            from gaius.engine.services.ontology_buffer.observe import observe_after
+
+            return await observe_after(pool, buffer, result)
+
         async def handle_fmp_roll(task: ScheduledTask) -> dict[str, Any]:
             """FmpMarketBufferFlow: market-wide FMP streams → prospects buffer, compact."""
-            return await self._run_spawned_metaflow(
+            result = await self._run_spawned_metaflow(
                 kind="fmp-roll",
                 task=task,
                 argv=[
@@ -1389,6 +1394,7 @@ class ScheduledTaskProcessor(BaseDaemon):
                 idle_timeout=1800,
                 metaflow_mode="platform",
             )
+            return await _observe_after_harvest(self._pool, "prospects", result)
 
         async def handle_ambient_synthesis(task: ScheduledTask) -> dict[str, Any]:
             """AmbientSynthesisFlow: HN + publishing refresh → compact → cognition synthesis.
@@ -1407,7 +1413,7 @@ class ScheduledTaskProcessor(BaseDaemon):
                         "reason": "operator_disabled",
                         "message": "ambient synthesis is operator-disabled (/ambient start to resume)",
                     }
-            return await self._run_spawned_metaflow(
+            result = await self._run_spawned_metaflow(
                 kind="ambient-synthesis",
                 task=task,
                 argv=[
@@ -1423,6 +1429,7 @@ class ScheduledTaskProcessor(BaseDaemon):
                 idle_timeout=3600,
                 metaflow_mode="platform",
             )
+            return await _observe_after_harvest(self._pool, "ambient", result)
 
         async def handle_theta_cycle(task: ScheduledTask) -> dict[str, Any]:
             """ThetaCycleFlow in platform mode (YK claim on the spawn)."""

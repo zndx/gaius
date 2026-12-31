@@ -380,7 +380,66 @@ def _judge(path: Path, score: str, competes: str, reason: str) -> None:
         f"competes_with: {competes}",
         f"reason: {reason}",
     ])
-    path.write_text("\n".join(lines) + "\n---\n" + body, encoding="utf-8")
+    prose = body if reason in body else body.rstrip() + "\n" + reason + "\n"
+    path.write_text("\n".join(lines) + "\n---\n" + prose, encoding="utf-8")
+
+
+def test_a_slice_is_one_buffer_and_stops_at_the_budget() -> None:
+    from gaius.engine.services.ontology_buffer.observe import pack_slice
+
+    entries = [
+        RawEntry("a", "prospects", "word " * 20, NOW, 0.0),
+        RawEntry("b", "prospects", "word " * 20, NOW, 0.0),
+        RawEntry("c", "prospects", "word " * 20, NOW, 0.0),
+    ]
+    # 20 words is well under a large budget and over a tiny one.
+    packed = pack_slice(entries, budget=estimate(entries[0].text) + estimate(entries[1].text))
+    assert [item.id for item in packed] == ["a", "b"]
+    whole = pack_slice([RawEntry("big", "prospects", "x" * 400, NOW, 0.0)], budget=10)
+    assert [item.id for item in whole] == ["big"]
+    with pytest.raises(RuntimeError, match="one buffer"):
+        pack_slice([
+            RawEntry("a", "prospects", "one", NOW, 0.0),
+            RawEntry("b", "ambient", "two", NOW, 0.0),
+        ])
+
+
+def estimate(text: str) -> int:
+    from gaius.engine.services.ontology_buffer.observe import estimate_tokens
+
+    return estimate_tokens(text)
+
+
+def test_harvest_opens_the_forge_and_the_book_does_not() -> None:
+    root = Path(__file__).resolve().parents[2] / "src" / "gaius"
+    proc = (root / "engine/services/scheduled_task_processor.py").read_text(encoding="utf-8")
+    book = (root / "engine/services/portfolio/cycle.py").read_text(encoding="utf-8")
+    assert proc.count("observe_after") >= 2
+    assert "use_acp" not in book
+
+
+def test_settled_search_is_optional_and_uses_foundry() -> None:
+    from gaius.engine.services.ontology_buffer.settled import search_settled
+
+    seen = {}
+
+    def _dial(payload: str, _timeout: float) -> dict:
+        seen["payload"] = payload
+        return {"hits": [{"slice_id": "old", "narrative": "A settled farmland prospect.", "class_iri": PROSPECT.iri}]}
+
+    hits = search_settled("farmland", dial=_dial)
+    assert "search_observations" in seen["payload"]
+    assert "gaius.aperture.schema" in seen["payload"]
+    assert hits[0]["text"].startswith("A settled")
+    mcp = Path(__file__).resolve().parents[2].joinpath("src/gaius/mcp_server.py").read_text(encoding="utf-8")
+    assert "search_settled_observations" in mcp
+
+
+def test_a_reason_may_omit_the_schema() -> None:
+    from gaius.engine.services.ontology_buffer.forge import FORGE_PROMPT
+
+    assert "may not" in FORGE_PROMPT
+    assert "schema/schema.omn" in FORGE_PROMPT
 
 
 def test_structuring_does_not_call_scheduler_complete() -> None:

@@ -289,6 +289,17 @@ def create_server() -> "FastMCP":
         }, indent=2)
 
     @server.tool()
+    async def search_settled_observations(query: str) -> str:
+        """Search aperture observations that have settled into Iceberg.
+
+        The call goes to Foundry ReadGraph. Helix is not dialed. A forge
+        session may skip this tool.
+        """
+        from gaius.engine.services.ontology_buffer.settled import search_settled
+
+        return json.dumps({"hits": search_settled(query)}, indent=2)
+
+    @server.tool()
     async def read_kb(path: str) -> str:
         """Read a KB entry by path.
 

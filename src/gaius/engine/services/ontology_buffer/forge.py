@@ -44,12 +44,19 @@ https://signals.zndx.org/sdg/aperture#<id>, a class from schema/MENU.md, the
 fact sdg:effectiveDuring pointing at a temporal region, and an rdfs:comment
 that keeps the harvested facts in sentences and uses the class label as ordinary words.
 Do not mint a class. List any sample you cannot express in QUARANTINE.md.
-Read the rubric at {rubric} before you score anything. Write the score on the
-ring file itself, in its header, next to the harvest: salience, competes_with,
-and reason. The score lives with that sample. Do not open a ledger of judgment
-files. A score with no reason is discarded, and an individual with no judgment
-is not admitted. When a judgment shows the rubric did not separate two samples,
-revise the rubric in place. Its previous text is kept as an antecedent.
+Read the rubric at {rubric} before you score anything. This scratchpad is one
+coherent slice of a single buffer, packed to the model context. Compose one
+observation at lanes/append/observation.md for the slice. The observation's
+prose carries the harvested facts and the salience reason in the same sentences.
+The reason may refer to schema/schema.omn and it may not. That choice is yours.
+Write the score on that observation's header as salience. A score whose reason
+is not in the observation is not admitted. Do not write a judgment file per row
+and do not treat the slice as a pair of competitors.
+You may call search_settled_observations to pull related observations that have
+already settled, through Foundry. You do not have to. If you use a hit, fold
+its text into the observation.
+When a judgment shows the rubric did not separate two stretches, revise the
+rubric in place. Its previous text is kept as an antecedent.
 
 Scratchpad:
 {forge}
@@ -124,6 +131,9 @@ def materialize(
     menu_lines.extend(f"- {ref.label} — {ref.iri}" for ref in menu)
     (forge / "schema" / "MENU.md").write_text("\n".join(menu_lines) + "\n", encoding="utf-8")
     _ensure_salience(forge)
+    ids = forge / "slice"
+    ids.mkdir(parents=True, exist_ok=True)
+    (ids / "IDS").write_text("\n".join(entry.id for entry in entries) + "\n", encoding="utf-8")
     omn = forge / "schema" / "schema.omn"
     if not omn.exists():
         omn.write_text(
@@ -324,20 +334,25 @@ def read_judgments(forge: Path) -> dict[str, SalienceJudgment]:
             continue
         for path in sorted(root.rglob("*.md")):
             header, _body = _split(path.read_text(encoding="utf-8"))
-            judgment = _judgment(header, header.get("id") or path.stem)
+            judgment = _judgment(header, header.get("id") or path.stem, _body)
             if judgment is not None:
                 found[judgment.id] = judgment
+    observation = found.get("observation")
+    manifest = forge / "slice" / "IDS"
+    if observation is not None and manifest.is_file():
+        for ident in manifest.read_text(encoding="utf-8").split():
+            found.setdefault(ident, observation)
     return found
 
 
-def _judgment(header: dict[str, str], ident: str) -> SalienceJudgment | None:
+def _judgment(header: dict[str, str], ident: str, body: str = "") -> SalienceJudgment | None:
     reason = " ".join(header.get("reason", "").split())
     competes = " ".join(header.get("competes_with", "").split())
     try:
         score = float(header.get("salience", ""))
     except ValueError:
         return None
-    if not ident or not competes or len(reason) < 40 or not 0.0 <= score <= 1.0:
+    if not ident or len(reason) < 40 or reason not in body or not 0.0 <= score <= 1.0:
         return None
     return SalienceJudgment(ident, score, competes, reason)
 

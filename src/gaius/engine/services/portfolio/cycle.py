@@ -16,18 +16,9 @@ import numpy as np
 
 from gaius.core.budgets import REASONING_MAX_TOKENS
 from gaius.engine.services.agenda_notes import kb_root_from_env
-from gaius.engine.services.buffer_store import BUFFERS
-from gaius.engine.services.ontology_buffer.cycle import (
-    advance_schema,
-    schema_passages,
-    write_printing,
-)
-from gaius.engine.services.ontology_buffer.register import entry_from_harvest
-from gaius.engine.services.ontology_buffer.slices import flush_slices
-from gaius.engine.services.ontology_buffer.warehouse import land as land_schema
+from gaius.engine.services.ontology_buffer.cycle import schema_passages
 from gaius.engine.services.portfolio.aperture import (
     NOVEL_PRICE_LIMIT,
-    PASSAGE_SQL,
     carried_symbols,
     render_dossier,
     render_landscape,
@@ -202,11 +193,8 @@ async def run_portfolio_cycle(
 ) -> dict[str, Any]:
     """Read the aperture, ask thinking, mark the book, write the Agenda card."""
     now = now or datetime.now(timezone.utc)
-    since = now - timedelta(days=45)
-    mid = now - timedelta(days=7)
     async with pool.acquire() as conn:
         await conn.execute(ENSURE_SQL)
-        rows = await conn.fetch(PASSAGE_SQL, list(BUFFERS), since, mid)
         latest = await conn.fetchrow(
             """
             SELECT lines, support, as_of
@@ -216,34 +204,9 @@ async def run_portfolio_cycle(
              LIMIT 1
             """
         )
-    seen: set[str] = set()
-    harvested = []
-    sliced: list = []
-
-    def _slice(entry) -> None:
-        sliced.append(entry)
-        entry.sliced = True
-
-    for record in rows:
-        if record["id"] in seen:
-            continue
-        seen.add(record["id"])
-        harvested.append(_harvest(record, now))
     root = kb_root_from_env()
-    register, _quarantine = await advance_schema(
-        harvested,
-        index=_sdg_index(),
-        slicer=_slice,
-        use_acp=True,
-        forge_root=root,
-        now=now,
-    )
-    await flush_slices(pool, sliced)
-    schema_land = (
-        await land_schema(register.schema.instances) if register.schema.instances else {}
-    )
-    write_printing(root, register.schema)
-    chosen = schema_passages(register.schema)
+    chosen = _schema_already_forged(root)
+    schema_land = {}
     held_bp, previous = _held(latest)
     held = set(held_bp) - {CASH}
     if not chosen and not held:
@@ -323,25 +286,18 @@ async def run_portfolio_cycle(
     }
 
 
-def _harvest(record: Any, now: datetime):
-    import json as _json
+def _schema_already_forged(root):
+    """Citations come from the schema harvest already forged."""
+    from gaius.engine.services.ontology_buffer.forge import FORGE_REL, read_schema, _menu
+    from gaius.engine.services.ontology_buffer.models import Schema
 
-    meta = record["metadata"] or {}
-    if isinstance(meta, str):
-        meta = _json.loads(meta or "{}")
-    raw = meta.get("salience") if isinstance(meta, dict) else None
-    try:
-        salience = float(raw) if raw is not None else None
-    except (TypeError, ValueError):
-        salience = None
-    at = record["created_at"] if isinstance(record["created_at"], datetime) else now
-    return entry_from_harvest(
-        id=str(record["id"]),
-        buffer=str(record["buffer"]),
-        text=str(record["content"] or ""),
-        at=at,
-        salience=salience,
-    )
+    forge = root / FORGE_REL
+    omn = forge / "schema" / "schema.omn"
+    if not omn.is_file():
+        return []
+    menu = _menu(forge) if (forge / "schema" / "MENU.md").is_file() else []
+    instances, _bad = read_schema(forge, menu)
+    return schema_passages(Schema(instances=instances))
 
 
 def _sdg_index():
