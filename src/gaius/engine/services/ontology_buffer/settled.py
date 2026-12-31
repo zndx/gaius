@@ -36,6 +36,8 @@ def search_settled(query: str, *, timeout: float = 5.0, dial=None) -> list[dict[
             "id": str(row.get("slice_id") or row.get("id") or ""),
             "text": text,
             "class_iri": str(row.get("class_iri") or ""),
+            "prev": str(row.get("prev_path") or row.get("prev") or ""),
+            "next": str(row.get("next_path") or row.get("next") or ""),
         })
     return hits
 

@@ -53,8 +53,12 @@ Write the score on that observation's header as salience. A score whose reason
 is not in the observation is not admitted. Do not write a judgment file per row
 and do not treat the slice as a pair of competitors.
 You may call search_settled_observations to pull related observations that have
-already settled, through Foundry. You do not have to. If you use a hit, fold
+already settled, through Foundry. You do not have to. A hit may include prev and
+next. You may follow those links and you may ignore them. If you use a hit, fold
 its text into the observation.
+Write the observation as a scratch zettel, scratch/<date>/<time>_observation.md,
+with prev: and next: internal links. The reason may mention schema/schema.omn
+and it may not.
 When a judgment shows the rubric did not separate two stretches, revise the
 rubric in place. Its previous text is kept as an antecedent.
 

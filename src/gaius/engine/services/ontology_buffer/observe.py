@@ -88,6 +88,8 @@ async def observe_wave(
         for row in slice_rows:
             if row.judged:
                 _judged.add(row.id)
+        if forge_root is not None and register.schema.instances:
+            _chain(forge_root, register.schema.instances)
         return {
             "status": "observed",
             "buffer": buffer,
@@ -95,6 +97,20 @@ async def observe_wave(
             "admitted": len(register.schema.instances),
             "quarantined": len(quarantined),
         }
+
+
+def _chain(root, instances) -> None:
+    from datetime import datetime, timezone
+
+    from gaius.engine.services.ontology_buffer.forge import FORGE_REL
+    from gaius.engine.services.ontology_buffer.zettel import chain_zettel
+
+    obs = root / FORGE_REL / "lanes" / "append" / "observation.md"
+    body = obs.read_text(encoding="utf-8") if obs.is_file() else instances[0].narrative
+    _path, prev, nxt = chain_zettel(root, body, now=datetime.now(timezone.utc))
+    for item in instances:
+        item.prev_path = prev
+        item.next_path = nxt
 
 
 async def _load(pool: Any, buffer: str) -> list[RawEntry]:

@@ -384,6 +384,33 @@ def _judge(path: Path, score: str, competes: str, reason: str) -> None:
     path.write_text("\n".join(lines) + "\n---\n" + prose, encoding="utf-8")
 
 
+def test_an_observation_zettel_chains_prev_and_next(tmp_path) -> None:
+    from gaius.engine.services.ontology_buffer.models import Instance
+    from gaius.engine.services.ontology_buffer.warehouse import iceberg_rows, kudu_tuples
+    from gaius.engine.services.ontology_buffer.zettel import chain_zettel
+
+    first, prev, _nxt = chain_zettel(
+        tmp_path,
+        "Organic farmland is a prospect because it changes what the schema attends.",
+        now=NOW,
+    )
+    assert prev == ""
+    assert "because it changes" in first.read_text(encoding="utf-8")
+    later = NOW.replace(hour=1)
+    second, prev2, _ = chain_zettel(tmp_path, "A later observation.", now=later)
+    assert prev2 == first.relative_to(tmp_path).as_posix()
+    assert f"next: [[{second.relative_to(tmp_path).as_posix()}]]" in first.read_text(encoding="utf-8")
+    item = Instance(
+        individual_iri="ex:a", class_iri=PROSPECT.iri, class_label="prospect",
+        narrative="Organic farmland is a prospect because it changes what the schema attends.",
+        relation_iri="https://signals.zndx.org/sdg#effectiveDuring", object_iri="ex:tr",
+        valid_from=NOW, valid_to=NOW, source_slice_id="farm", buffer="prospects",
+        proof_count=1, salience=0.8, prev_path=prev2, next_path="",
+    )
+    assert kudu_tuples([item], now=NOW)[0][-2] == prev2
+    assert iceberg_rows([item], now=NOW)[0]["prev_path"] == prev2
+
+
 def test_a_slice_is_one_buffer_and_stops_at_the_budget() -> None:
     from gaius.engine.services.ontology_buffer.observe import pack_slice
 
@@ -425,12 +452,20 @@ def test_settled_search_is_optional_and_uses_foundry() -> None:
 
     def _dial(payload: str, _timeout: float) -> dict:
         seen["payload"] = payload
-        return {"hits": [{"slice_id": "old", "narrative": "A settled farmland prospect.", "class_iri": PROSPECT.iri}]}
+        return {"hits": [{
+            "slice_id": "old",
+            "narrative": "A settled farmland prospect.",
+            "class_iri": PROSPECT.iri,
+            "prev_path": "scratch/2026-12-30/120000_observation.md",
+            "next_path": "scratch/2026-12-31/120000_observation.md",
+        }]}
 
     hits = search_settled("farmland", dial=_dial)
     assert "search_observations" in seen["payload"]
     assert "gaius.aperture.schema" in seen["payload"]
     assert hits[0]["text"].startswith("A settled")
+    assert hits[0]["prev"].startswith("scratch/")
+    assert hits[0]["next"].startswith("scratch/")
     mcp = Path(__file__).resolve().parents[2].joinpath("src/gaius/mcp_server.py").read_text(encoding="utf-8")
     assert "search_settled_observations" in mcp
 

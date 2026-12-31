@@ -26,8 +26,8 @@ INSERT_SQL = """
     INSERT INTO aperture_schema_tier0 (
         epoch_hour, ts_ns, individual_iri, class_iri, relation_iri, object_iri,
         valid_from, valid_to, source_slice_id, buffer, proof_count, hermit,
-        manchester, narrative, salience
-    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+        manchester, narrative, salience, prev_path, next_path
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
 """
 
 
@@ -54,6 +54,8 @@ def kudu_tuples(instances: list[Instance], *, now: datetime | None = None) -> li
                 item.manchester,
                 item.narrative,
                 item.salience,
+                item.prev_path,
+                item.next_path,
             )
         )
     return rows
@@ -79,6 +81,8 @@ def iceberg_rows(instances: list[Instance], *, now: datetime | None = None) -> l
                 "manchester": item.manchester,
                 "narrative": item.narrative,
                 "salience": item.salience,
+                "prev_path": item.prev_path,
+                "next_path": item.next_path,
                 "landed_at": moment,
             }
         )
@@ -172,7 +176,9 @@ def _schema():
         NestedField(12, "manchester", StringType(), required=True),
         NestedField(13, "narrative", StringType(), required=True),
         NestedField(14, "salience", DoubleType(), required=True),
-        NestedField(15, "landed_at", TimestamptzType(), required=True),
+        NestedField(15, "prev_path", StringType(), required=False),
+        NestedField(16, "next_path", StringType(), required=False),
+        NestedField(17, "landed_at", TimestamptzType(), required=True),
     )
 
 
@@ -181,7 +187,14 @@ def _ensure_iceberg(catalog: Any) -> Any:
 
     table_id = f"{ICEBERG_NAMESPACE}.{ICEBERG_TABLE}"
     try:
-        return catalog.load_table(table_id)
+        table = catalog.load_table(table_id)
     except Exception:
         _ensure_namespace(catalog, ICEBERG_NAMESPACE)
         return catalog.create_table(table_id, schema=_schema())
+    have = {field.name for field in table.schema().fields}
+    missing = [field for field in _schema().fields if field.name not in have]
+    if missing:
+        with table.update_schema() as update:
+            for field in missing:
+                update.add_column(field.name, field.field_type, doc=field.doc)
+    return table

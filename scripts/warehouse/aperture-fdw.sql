@@ -17,7 +17,9 @@ CREATE FOREIGN TABLE IF NOT EXISTS aperture_schema_tier0 (
   hermit text,
   manchester text,
   narrative text,
-  salience double precision
+  salience double precision,
+  prev_path text,
+  next_path text
 ) SERVER impala_kudu_srv OPTIONS (
   database 'signals_dataproducts', "table" 'aperture_schema_tier0',
   kudu_table 'impala::signals_dataproducts.aperture_schema_tier0', access 'kudu_scan');

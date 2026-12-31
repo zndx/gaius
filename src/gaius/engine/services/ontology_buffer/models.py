@@ -80,6 +80,8 @@ class Instance:
     proof_count: int
     salience: float
     manchester: str = ""
+    prev_path: str = ""
+    next_path: str = ""
 
 
 @dataclass
