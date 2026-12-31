@@ -66,6 +66,7 @@ ALLOWED_ACTIONS = {
     "propose_restart_engine",
     "propose_config_change",
     "propose_escalate_github",
+    "propose_session_repair",
 }
 
 
@@ -496,16 +497,30 @@ CATALOG:
         ledger_report: list[dict[str, Any]],
         healing_context: list[dict[str, Any]],
     ) -> str:
+        ledger_rows = ledger_report or []
         ledger_lines = "\n".join(
             f"- {r['observer']} @{r.get('call_site','?')} "
             f"[{r.get('momentum_bucket')}]: Brier={r.get('brier')} "
             f"α={r.get('alpha')} (n={r.get('resolved')}/{r.get('n')})"
-            for r in ledger_report[:20]
+            for r in ledger_rows[:20]
         ) or "- (no calibrated observers yet)"
         healing_lines = "\n".join(
             f"- {e.get('event_type')} t{e.get('tier')} {e.get('created_at')}"
             for e in healing_context[:15]
         ) or "- (none)"
+        consolidation = ""
+        if trigger == "buffer_consolidation":
+            consolidation = """
+OBJECTIVE: refine the prime-agent session construction so each harvest
+cycle expresses the raw content buffers as observations (as many as the
+session warrants) and a schema HermiT accepts. A failed cycle means that
+construction and/or this objective need refinement. Java and HermiT are
+provided by devenv; do not recommend skipping them. Do not recommend
+Scheduler/complete, an identical re-prompt, or a slice under the full
+context budget. recommended_action propose_session_repair names that
+refinement. Subscription grok does not forge the buffer.
+
+"""
         return f"""You are the Gaius Overwatch judge — an INDEPENDENT reviewer running
 on Grok, deliberately outside the local model stack, consulted because
 the Nautilus detector fired a trigger that deterministic verification
@@ -513,6 +528,7 @@ could not settle.
 
 TRIGGER: {trigger} (scope: {scope})
 DETAIL: {detail}
+{consolidation}
 
 PROBE CALIBRATION (Brier-scored efficacy ledger — a poorly-scored
 observer's verdicts deserve salt; do not treat any single probe as
@@ -531,7 +547,8 @@ Contract-gated verdict rules:
   is a first-class, expected outcome — do not invent work.
 - recommended_action MUST be one of: none, report,
   propose_restart_endpoint, propose_restart_engine,
-  propose_config_change, propose_escalate_github.
+  propose_config_change, propose_escalate_github,
+  propose_session_repair.
 - You are in MONITOR autonomy: nothing you recommend executes
   automatically; proposals go to the operator approval queue.
 

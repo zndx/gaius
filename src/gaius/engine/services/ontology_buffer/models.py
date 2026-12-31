@@ -27,6 +27,14 @@ GURU_BADHARNESS = (
     "mistral-vibe is allowed only when its arguments name the local facade. "
     "A hosted model is refused."
 )
+GURU_NOCONSOLIDATE = (
+    "The harvest session did not consolidate the raw buffers into observations.\n"
+    "  Guru: #OB.00000008.NOCONSOLIDATE\n"
+    "  The prime-agent session construction and the buffer_consolidation "
+    "objective need refinement so the agent can express its understanding "
+    "of the raw content buffers.\n"
+    "  Overwatch on subscription grok is alerted with that objective."
+)
 
 
 @dataclass

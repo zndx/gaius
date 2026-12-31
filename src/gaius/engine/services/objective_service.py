@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any
 from gaius.core.budgets import QUEUE_SHARE_APPLY_NET_S, REASONING_MAX_TOKENS
+from gaius.engine.services.ontology_buffer.alert import OBJECTIVE_NAME, OBJECTIVE_TEXT
 
 logger = logging.getLogger(__name__)
 
@@ -281,6 +282,23 @@ OBJECTIVES: dict[str, ObjectiveSpec] = {
         verifier="verify_portfolio_book",
         params={"max_age_hours": 36},
     ),
+    OBJECTIVE_NAME: ObjectiveSpec(
+        name=OBJECTIVE_NAME,
+        dag=("ambient_synthesis", "prospects_update"),
+        flows=("AmbientSynthesisFlow", "ProspectsUpdateFlow"),
+        resolves=("%harvest cycle consolidates%",),
+        cadence=timedelta(hours=1),
+        description=(
+            "FINAL SURFACED RESULT: the observations the harvest session "
+            "writes, as many as the slice warrants, and the HermiT-valid "
+            "schema those observations consolidate into. "
+            + OBJECTIVE_TEXT
+            + " A one-shot completion, an identical prompt, and a slice "
+            "under the full context budget are not repairs."
+        ),
+        verifier="verify_buffer_consolidation",
+        params={"cadence_hours": 1},
+    ),
     # (2026-09-04) The arbiter objective (resource-intents step 10). Every
     # declared phase intent is a FORECAST that the federation's arbiter will
     # apply it; this objective resolves those against what YuniKorn actually
@@ -492,6 +510,14 @@ class ObjectiveService:
             "evidence": miss or f"card states {as_of}",
         })
         return gates
+
+    async def verify_buffer_consolidation(self, spec: ObjectiveSpec) -> list[dict[str, Any]]:
+        """The latest harvest cycle's observations and the schema HermiT accepted."""
+        from gaius.engine.services.agenda_notes import kb_root_from_env
+        from gaius.engine.services.ontology_buffer.alert import gates_for
+
+        del spec
+        return gates_for(kb_root_from_env())
 
     # ------------------------------------------------------------------
     # Entry point

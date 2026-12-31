@@ -391,13 +391,36 @@ def test_an_observation_zettel_chains_prev_and_next(tmp_path) -> None:
 
     first, prev, _nxt = chain_zettel(
         tmp_path,
-        "Organic farmland is a prospect because it changes what the schema attends.",
+        [
+            {
+                "title": "Farmland",
+                "prose": "Organic farmland is a prospect because it changes what the schema attends.",
+                "salience": 0.82,
+            },
+            {
+                "title": "Grid",
+                "prose": "A regional grid changes which network the schema attends.",
+                "salience": 0.64,
+            },
+        ],
         now=NOW,
     )
+    text = first.read_text(encoding="utf-8")
     assert prev == ""
-    assert "because it changes" in first.read_text(encoding="utf-8")
+    assert text.startswith("[[current/aperture]]\nprev: \nnext:\n")
+    assert "# Observations - 00:00:00" in text
+    assert "observations: 2" in text
+    assert "## 1. Farmland" in text
+    assert "## 2. Grid" in text
+    assert "**Type:** observation | **Salience:** 0.82" in text
+    assert "**Type:** observation | **Salience:** 0.64" in text
+    assert "because it changes" in text
     later = NOW.replace(hour=1)
-    second, prev2, _ = chain_zettel(tmp_path, "A later observation.", now=later)
+    second, prev2, _ = chain_zettel(
+        tmp_path,
+        [{"title": "Later", "prose": "A later observation.", "salience": 0.4}],
+        now=later,
+    )
     assert prev2 == first.relative_to(tmp_path).as_posix()
     assert f"next: [[{second.relative_to(tmp_path).as_posix()}]]" in first.read_text(encoding="utf-8")
     item = Instance(
@@ -475,6 +498,8 @@ def test_a_reason_may_omit_the_schema() -> None:
 
     assert "may not" in FORGE_PROMPT
     assert "schema/schema.omn" in FORGE_PROMPT
+    assert "observation-<id>.md" in FORGE_PROMPT
+    assert "QUARANTINE" not in FORGE_PROMPT
 
 
 def test_forge_activity_is_an_otel_span_while_the_session_runs(tmp_path) -> None:
@@ -530,3 +555,307 @@ def test_hermit_accepts_or_refuses_closed() -> None:
         hermit_reasoner([item])
     except RuntimeError as exc:
         assert "NOREASONER" in str(exc)
+
+
+_FARM_REASON = (
+    "The farmland note is not attended yet and it changes which real asset the schema holds."
+)
+_GRID_REASON = (
+    "The grid note is not attended yet and it changes which network the schema holds."
+)
+_FARM_OMN = (
+    "Individual: <https://signals.zndx.org/sdg/aperture#farm>\n"
+    "  Types: <https://signals.zndx.org/sdg#ProspectRole>\n"
+    "  Facts: <https://signals.zndx.org/sdg#effectiveDuring> "
+    "<https://signals.zndx.org/sdg/aperture#tr-farm>\n"
+    '  Annotations: rdfs:comment "Organic farmland funded as a cash-flow ETF is a prospect."\n'
+)
+
+
+def _observation(path: Path, ident: str, reason: str, prose: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        f"---\nid: {ident}\nbuffer: prospects\nsalience: 0.82\n"
+        f"at: 2026-12-31T00:00:00+00:00\nreason: {reason}\n---\n{prose}\n{reason}\n",
+        encoding="utf-8",
+    )
+
+
+def _farm_entry() -> RawEntry:
+    return RawEntry("farm", "prospects", "Organic farmland and a cash-flow ETF.", NOW, 0.0)
+
+
+def test_a_stalled_harvest_fails_and_alerts_overwatch(tmp_path: Path) -> None:
+    from gaius.engine.services.ontology_buffer import observe as observe_mod
+
+    observe_mod._judged.clear()
+    alerts: list[dict] = []
+
+    class Session:
+        def __init__(self) -> None:
+            self.prompts = 0
+
+        async def prompt(self, _message: str) -> str:
+            self.prompts += 1
+            return "Generation STALLED: no tokens for 120s. #VLLM.00000005.STALLED #GR.00000003.NOCAP"
+
+        async def close(self) -> None:
+            return None
+
+    async def alert(record: dict) -> None:
+        alerts.append(record)
+
+    entry = _farm_entry()
+    session = Session()
+    result = asyncio.run(observe_mod.observe_wave(
+        None,
+        "prospects",
+        entries=[entry],
+        session=session,
+        forge_root=tmp_path,
+        index=[PROSPECT],
+        reasoner=lambda _instances: None,
+        alert=alert,
+    ))
+    assert result["status"] == "failed"
+    assert "NOCONSOLIDATE" in result["guru"]
+    assert "quarantined" not in result
+    assert session.prompts == 1
+    assert entry.id not in observe_mod._judged
+    assert entry.judged is False
+    assert len(alerts) == 1
+    assert "raw content buffers" in alerts[0]["detail"]
+    assert "NOCONSOLIDATE" in alerts[0]["guru"]
+    assert "#VLLM.00000005.STALLED" in alerts[0]["detail"]
+
+
+def test_observations_the_session_warrants_are_a_consolidation(tmp_path: Path) -> None:
+    from gaius.engine.services.ontology_buffer import observe as observe_mod
+
+    observe_mod._judged.clear()
+    alerts: list[dict] = []
+
+    class Session:
+        def __init__(self) -> None:
+            self.prompts = 0
+
+        async def prompt(self, _message: str) -> str:
+            self.prompts += 1
+            forge = tmp_path / "current" / "aperture" / "forge"
+            (forge / "schema" / "schema.omn").write_text(_FARM_OMN, encoding="utf-8")
+            _observation(
+                forge / "lanes" / "append" / "observation.md",
+                "observation",
+                _FARM_REASON,
+                "Organic farmland funded as a cash-flow ETF is a prospect.",
+            )
+            _observation(
+                forge / "lanes" / "append" / "observation-grid.md",
+                "observation-grid",
+                _GRID_REASON,
+                "A regional grid changes which network the schema attends.",
+            )
+            return "forged"
+
+        async def close(self) -> None:
+            return None
+
+    async def alert(record: dict) -> None:
+        alerts.append(record)
+
+    result = asyncio.run(observe_mod.observe_wave(
+        None,
+        "prospects",
+        entries=[_farm_entry()],
+        session=Session(),
+        forge_root=tmp_path,
+        index=[PROSPECT],
+        reasoner=lambda _instances: None,
+        alert=alert,
+    ))
+    assert result["status"] == "observed"
+    assert result["admitted"] == 1
+    assert result["observations"] == 2
+    assert alerts == []
+    notes = list(tmp_path.glob("scratch/*/*_observation.md"))
+    assert len(notes) == 1
+    filed = notes[0].read_text(encoding="utf-8")
+    assert filed.startswith("[[current/aperture]]\n")
+    assert "## 1." in filed and "## 2." in filed
+    assert "**Salience:** 0.82" in filed
+
+
+def test_a_hermit_rejection_fails_the_wave(tmp_path: Path) -> None:
+    from gaius.engine.services.ontology_buffer import observe as observe_mod
+
+    observe_mod._judged.clear()
+    alerts: list[dict] = []
+
+    class Session:
+        def __init__(self) -> None:
+            self.prompts = 0
+
+        async def prompt(self, _message: str) -> str:
+            self.prompts += 1
+            forge = tmp_path / "current" / "aperture" / "forge"
+            (forge / "schema" / "schema.omn").write_text(
+                _FARM_OMN.replace("is a prospect.", "is a prospect. BROKEN"),
+                encoding="utf-8",
+            )
+            _observation(
+                forge / "lanes" / "append" / "observation.md",
+                "observation",
+                _FARM_REASON,
+                "Organic farmland funded as a cash-flow ETF is a prospect. BROKEN",
+            )
+            return "still rejected"
+
+        async def close(self) -> None:
+            return None
+
+    async def alert(record: dict) -> None:
+        alerts.append(record)
+
+    session = Session()
+
+    def _reject(_instances: list[Instance]) -> None:
+        raise RuntimeError("inconsistent")
+
+    result = asyncio.run(observe_mod.observe_wave(
+        None,
+        "prospects",
+        entries=[_farm_entry()],
+        session=session,
+        forge_root=tmp_path,
+        index=[PROSPECT],
+        reasoner=_reject,
+        alert=alert,
+    ))
+    assert session.prompts == 2
+    assert result["status"] == "failed"
+    assert result["admitted"] == 0
+    assert len(alerts) == 1
+
+
+def test_a_missing_reasoner_is_not_repaired_around(tmp_path: Path) -> None:
+    from gaius.engine.services.ontology_buffer import observe as observe_mod
+
+    observe_mod._judged.clear()
+    alerts: list[dict] = []
+
+    class Session:
+        def __init__(self) -> None:
+            self.prompts = 0
+
+        async def prompt(self, _message: str) -> str:
+            self.prompts += 1
+            forge = tmp_path / "current" / "aperture" / "forge"
+            (forge / "schema" / "schema.omn").write_text(_FARM_OMN, encoding="utf-8")
+            _observation(
+                forge / "lanes" / "append" / "observation.md",
+                "observation",
+                _FARM_REASON,
+                "Organic farmland funded as a cash-flow ETF is a prospect.",
+            )
+            return "forged"
+
+        async def close(self) -> None:
+            return None
+
+    async def alert(record: dict) -> None:
+        alerts.append(record)
+
+    session = Session()
+
+    def _missing(_instances: list[Instance]) -> None:
+        raise RuntimeError("owlready2 is not installed")
+
+    result = asyncio.run(observe_mod.observe_wave(
+        None,
+        "prospects",
+        entries=[_farm_entry()],
+        session=session,
+        forge_root=tmp_path,
+        index=[PROSPECT],
+        reasoner=_missing,
+        alert=alert,
+    ))
+    assert session.prompts == 1
+    assert result["status"] == "failed"
+    assert "owlready2" in alerts[0]["detail"]
+    assert "NOCONSOLIDATE" in alerts[0]["guru"]
+
+
+def test_latest_observation_ignores_thought_notes(tmp_path: Path) -> None:
+    from gaius.engine.services.ontology_buffer.zettel import latest_observation
+
+    day = tmp_path / "scratch" / "2025-12-30"
+    day.mkdir(parents=True)
+    (day / "230412_thought_self_observation.md").write_text(
+        "prev: \nA cognition note.\n",
+        encoding="utf-8",
+    )
+    assert latest_observation(tmp_path) is None
+    note = day / "120000_observation.md"
+    note.write_text("prev: \nnext: \n\nA harvest observation.\n", encoding="utf-8")
+    assert latest_observation(tmp_path) == note
+
+
+def test_a_consolidation_failure_asks_for_a_session_repair() -> None:
+    from gaius.engine.services.overwatch_judge import OverwatchJudge
+
+    detail = (
+        "prime-agent session construction needs refinement so the agent can "
+        "express its understanding of the raw content buffers. "
+        "#VLLM.00000005.STALLED"
+    )
+    prompt = OverwatchJudge._build_prompt(
+        "buffer_consolidation",
+        "objective:buffer_consolidation",
+        detail,
+        "snapshot",
+        [],
+        [],
+    )
+    assert "propose_session_repair" in prompt
+    assert "prime-agent" in prompt
+    assert "raw content buffers" in prompt
+    assert "HermiT" in prompt
+    assert "Scheduler/complete" in prompt
+    bare = OverwatchJudge._build_prompt(
+        "buffer_consolidation",
+        "objective:buffer_consolidation",
+        detail,
+        "snapshot",
+        None,
+        [],
+    )
+    assert "no calibrated observers" in bare
+    verdict = OverwatchJudge._parse_verdict(
+        '{"in_contract": false, "diagnosis": "The session never expressed the buffers.", '
+        '"recommended_action": "propose_session_repair", "confidence": 0.8}'
+    )
+    assert verdict is not None
+    assert verdict["recommended_action"] == "propose_session_repair"
+
+
+def test_a_failed_wave_record_stays_a_fail_until_the_judge_has_spoken(tmp_path: Path) -> None:
+    from gaius.engine.services.ontology_buffer.alert import OBJECTIVE_TEXT, gates_for, write_wave
+
+    record = {
+        "status": "failed",
+        "admitted": 0,
+        "observations": [],
+        "detail": OBJECTIVE_TEXT,
+        "guru": "Guru: #OB.00000008.NOCONSOLIDATE",
+    }
+    write_wave(tmp_path, record)
+    gates = gates_for(tmp_path)
+    assert [gate["verdict"] for gate in gates] == ["fail", "fail"]
+    assert "raw content buffers" in gates[0]["evidence"]
+    assert "judge FINAL CALL" not in gates[0]["evidence"]
+    spoken = dict(record)
+    spoken["judge_status"] = "verdict"
+    spoken_gates = gates_for(tmp_path, spoken)
+    assert "judge FINAL CALL" in spoken_gates[0]["evidence"]
+    assert spoken_gates[0]["verdict"] == "fail"

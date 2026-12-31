@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from gaius.core.budgets import AGENT_TURN_MAX_TOKENS, THINKING_CONTEXT_WINDOW
+from gaius.engine.services.ontology_buffer.alert import OBJECTIVE_TEXT, alert_failed_wave, record_outcome
 from gaius.engine.services.ontology_buffer.cycle import advance_schema
-from gaius.engine.services.ontology_buffer.models import RawEntry
+from gaius.engine.services.ontology_buffer.models import GURU_NOCONSOLIDATE, Instance, RawEntry
 from gaius.engine.services.ontology_buffer.register import entry_from_harvest
 
 SLICE_BUDGET = THINKING_CONTEXT_WINDOW - AGENT_TURN_MAX_TOKENS
@@ -63,10 +65,17 @@ async def observe_wave(
     index=None,
     reasoner=None,
     budget: int = SLICE_BUDGET,
+    alert=None,
 ) -> dict[str, Any]:
-    """Judge one slice and prompt observations. A busy session defers the wave."""
+    """Judge one slice and prompt observations. A busy session defers the wave.
+
+    A cycle is observed only when the session wrote the observations it
+    warranted and HermiT accepted the schema. Any other finish is a failed
+    consolidation and alerts subscription Overwatch.
+    """
     if _wave.locked():
         return {"status": "busy", "buffer": buffer}
+    root = _root(forge_root)
     async with _wave:
         rows = entries if entries is not None else await _load(pool, buffer)
         fresh = [row for row in rows if row.id not in _judged and not row.judged]
@@ -77,40 +86,174 @@ async def observe_wave(
             from gaius.engine.services.portfolio.cycle import _sdg_index
 
             index = _sdg_index()
-        register, quarantined = await advance_schema(
-            slice_rows,
-            index=index,
-            session=session,
-            use_acp=session is None,
-            forge_root=forge_root,
-            reasoner=reasoner,
-        )
+        prior = [(row, row.judged, row.salience) for row in slice_rows]
+        try:
+            register, _ignored = await advance_schema(
+                slice_rows,
+                index=index,
+                session=session,
+                use_acp=session is None,
+                forge_root=root,
+                reasoner=reasoner,
+            )
+        except Exception as exc:
+            _restore(prior)
+            return await _fail(pool, root, buffer, slice_rows, [], [], str(exc), alert)
+        admitted = list(register.schema.instances)
+        observations = _ready_observations(root)
+        stalls = _stalls(root)
+        if stalls or not admitted or not observations:
+            _restore(prior)
+            why = _why(stalls, admitted, observations)
+            return await _fail(pool, root, buffer, slice_rows, admitted, observations, why, alert)
         for row in slice_rows:
             if row.judged:
                 _judged.add(row.id)
-        if forge_root is not None and register.schema.instances:
-            _chain(forge_root, register.schema.instances)
-        return {
-            "status": "observed",
-            "buffer": buffer,
-            "slice": [row.id for row in slice_rows],
-            "admitted": len(register.schema.instances),
-            "quarantined": len(quarantined),
-        }
+        _chain(root, admitted, observations)
+        record = _body(root, buffer, slice_rows, "observed", "", admitted, observations)
+        await record_outcome(pool, root, record)
+        return _public(record)
 
 
-def _chain(root, instances) -> None:
-    from datetime import datetime, timezone
+def _root(forge_root) -> Path:
+    if forge_root is not None:
+        return Path(forge_root)
+    from gaius.engine.services.agenda_notes import kb_root_from_env
 
-    from gaius.engine.services.ontology_buffer.forge import FORGE_REL
-    from gaius.engine.services.ontology_buffer.zettel import chain_zettel
+    return kb_root_from_env()
 
-    obs = root / FORGE_REL / "lanes" / "append" / "observation.md"
-    body = obs.read_text(encoding="utf-8") if obs.is_file() else instances[0].narrative
-    _path, prev, nxt = chain_zettel(root, body, now=datetime.now(timezone.utc))
+
+def _restore(prior: list[tuple[RawEntry, bool, float]]) -> None:
+    for row, judged, salience in prior:
+        row.judged = judged
+        row.salience = salience
+
+
+def _ready_observations(root: Path) -> list[Path]:
+    from gaius.engine.services.ontology_buffer.forge import FORGE_REL, observation_files, observation_ready
+
+    return [path for path in observation_files(root / FORGE_REL) if observation_ready(path)]
+
+
+def _stalls(root: Path) -> list[str]:
+    from gaius.engine.services.ontology_buffer.forge import FORGE_REL, stall_markers
+
+    forge = root / FORGE_REL
+    text = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in (forge / "session_reply.txt", forge / "activity.md")
+        if path.is_file()
+    )
+    return stall_markers(text)
+
+
+def _why(stalls: list[str], admitted: list[Instance], observations: list[Path]) -> str:
+    parts = []
+    if stalls:
+        parts.append("session stalled: " + ", ".join(stalls))
+    if not admitted:
+        parts.append("HermiT accepted no individuals")
+    if not observations:
+        parts.append("the session wrote no observation whose salience reason is in the prose")
+    return "; ".join(parts) or GURU_NOCONSOLIDATE
+
+
+def _body(
+    root: Path,
+    buffer: str,
+    slice_rows: list[RawEntry],
+    status: str,
+    why: str,
+    admitted: list[Instance],
+    observations: list[Path],
+) -> dict[str, Any]:
+    ids = [row.id for row in slice_rows]
+    tokens = sum(estimate_tokens(row.text) for row in slice_rows)
+    detail = (
+        f"{OBJECTIVE_TEXT}\n"
+        f"buffer={buffer} slice_head={ids[0] if ids else ''} "
+        f"slice_tail={ids[-1] if ids else ''} tokens={tokens} "
+        f"budget={SLICE_BUDGET} admitted={len(admitted)} "
+        f"observations={len(observations)}\n{why}"
+    )
+    names = [path.relative_to(root).as_posix() for path in observations]
+    return {
+        "status": status,
+        "buffer": buffer,
+        "guru": "" if status == "observed" else GURU_NOCONSOLIDATE,
+        "slice": ids,
+        "slice_head": ids[0] if ids else "",
+        "slice_tail": ids[-1] if ids else "",
+        "tokens": tokens,
+        "budget": SLICE_BUDGET,
+        "admitted": len(admitted),
+        "observations": names,
+        "detail": detail.strip(),
+        "at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def _public(record: dict[str, Any]) -> dict[str, Any]:
+    out = {
+        "status": record["status"],
+        "buffer": record["buffer"],
+        "slice": record["slice"],
+        "admitted": record["admitted"],
+        "observations": len(record["observations"]),
+    }
+    if record["status"] != "observed":
+        out["guru"] = record["guru"]
+    return out
+
+
+async def _fail(
+    pool,
+    root: Path,
+    buffer: str,
+    slice_rows,
+    admitted: list[Instance],
+    observations: list[Path],
+    why: str,
+    alert,
+) -> dict[str, Any]:
+    record = _body(root, buffer, slice_rows, "failed", why, admitted, observations)
+    if alert is not None:
+        from gaius.engine.services.ontology_buffer.alert import write_wave
+
+        write_wave(root, record)
+        await alert(record)
+    else:
+        await alert_failed_wave(pool, root, record)
+    return _public(record)
+
+
+def _chain(root: Path, instances: list[Instance], observations: list[Path]) -> None:
+    from gaius.engine.services.ontology_buffer.zettel import chain_zettel, links_of
+
+    moment = datetime.now(timezone.utc)
+    entries = [_entry(path) for path in observations]
+    zettel, _prev, _nxt = chain_zettel(root, entries, now=moment)
+    prev, nxt = links_of(zettel)
     for item in instances:
         item.prev_path = prev
         item.next_path = nxt
+
+
+def _entry(path: Path) -> dict[str, Any]:
+    from gaius.engine.services.ontology_buffer.forge import _split
+
+    header, body = _split(path.read_text(encoding="utf-8"))
+    try:
+        salience: float | None = float(header.get("salience", ""))
+    except ValueError:
+        salience = None
+    first = body.strip().split("\n", 1)[0].strip()
+    return {
+        "title": first[:80] or header.get("id") or path.stem,
+        "prose": body,
+        "salience": salience,
+        "kind": "observation",
+    }
 
 
 async def _load(pool: Any, buffer: str) -> list[RawEntry]:

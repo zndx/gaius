@@ -43,22 +43,27 @@ Forge schema/schema.omn. Each harvested individual uses an IRI of the form
 https://signals.zndx.org/sdg/aperture#<id>, a class from schema/MENU.md, the
 fact sdg:effectiveDuring pointing at a temporal region, and an rdfs:comment
 that keeps the harvested facts in sentences and uses the class label as ordinary words.
-Do not mint a class. List any sample you cannot express in QUARANTINE.md.
+Do not mint a class. Express your understanding of the raw buffers as
+observations and as schema/schema.omn.
 Read the rubric at {rubric} before you score anything. This scratchpad is one
-coherent slice of a single buffer, packed to the model context. Compose one
-observation at lanes/append/observation.md for the slice. The observation's
-prose carries the harvested facts and the salience reason in the same sentences.
-The reason may refer to schema/schema.omn and it may not. That choice is yours.
-Write the score on that observation's header as salience. A score whose reason
-is not in the observation is not admitted. Do not write a judgment file per row
-and do not treat the slice as a pair of competitors.
+coherent slice of a single buffer, packed to the model context. Compose the
+observations this slice warrants under lanes/append/. Name the file
+observation.md when one observation carries the slice, and add
+observation-<id>.md for each further observation the slice warrants.
+Each observation's prose carries the harvested facts and the salience reason
+in the same sentences. The reason may refer to schema/schema.omn and it may not.
+That choice is yours. Write the score on that observation's header as salience,
+and copy the reason into the header as reason. A score whose reason is not in
+the observation is not admitted. Do not write a judgment file per row and do
+not treat the slice as a pair of competitors.
 You may call search_settled_observations to pull related observations that have
 already settled, through Foundry. You do not have to. A hit may include prev and
 next. You may follow those links and you may ignore them. If you use a hit, fold
-its text into the observation.
-Write the observation as a scratch zettel, scratch/<date>/<time>_observation.md,
-with prev: and next: internal links. The reason may mention schema/schema.omn
-and it may not.
+its text into an observation.
+Leave the scratch note to the cycle. After HermiT accepts the schema, the
+observations you wrote are filed as one scratch zettel in the thoughts-cycle
+form: a prev and next link, then one numbered section per observation with its
+salience. The reason may mention schema/schema.omn and it may not.
 When a judgment shows the rubric did not separate two stretches, revise the
 rubric in place. Its previous text is kept as an antecedent.
 
@@ -230,21 +235,58 @@ def read_schema(forge: Path, menu: list[ClassRef]) -> tuple[list[Instance], list
     return instances, bad
 
 
+_STALLS = ("#VLLM.00000005.STALLED", "#GR.00000003.NOCAP")
+_OBSERVATION = re.compile(r"^observation(?:-.+)?\.md$")
+
+
+def stall_markers(text: str) -> list[str]:
+    raw = text or ""
+    return [code for code in _STALLS if code in raw]
+
+
+def observation_files(forge: Path) -> list[Path]:
+    """Observations the session wrote. One file, or several when the slice warrants them."""
+    folder = forge / "lanes" / "append"
+    if not folder.is_dir():
+        return []
+    return sorted(path for path in folder.glob("*.md") if _OBSERVATION.match(path.name))
+
+
+def observation_ready(path: Path) -> bool:
+    """A score counts only when its reason is in the observation prose."""
+    header, body = _split(path.read_text(encoding="utf-8"))
+    return _judgment(header, header.get("id") or path.stem, body) is not None
+
+
 async def forge_session(forge: Path, session, reasoner) -> tuple[list[Instance], list[Quarantine]]:
-    """Prompt the harness, then once more if HermiT rejects the file."""
+    """Prompt the harness, then once more if HermiT rejects the file.
+
+    A stall, an empty schema, or a missing Java/HermiT install does not
+    continue into a repair prompt. The repair prompt is only for a file
+    HermiT actually rejected.
+    """
+    from gaius.engine.services.ontology_buffer.hermit import reasoner_unavailable
+
     menu = _menu(forge)
     rubric = _salience_dir(forge) / "RUBRIC.md"
     before = rubric.read_text(encoding="utf-8") if rubric.is_file() else ""
     quarantined: list[Quarantine] = []
+    replies: list[str] = []
     for attempt, template in enumerate((FORGE_PROMPT, REPAIR_PROMPT), start=1):
-        await session.prompt(_fill(template, forge))
+        reply = await session.prompt(_fill(template, forge))
+        replies.append(reply or "")
+        (forge / "session_reply.txt").write_text("\n".join(replies), encoding="utf-8")
+        if stall_markers(reply or ""):
+            break
         instances, bad = read_schema(forge, menu)
         quarantined = bad
         if not instances:
-            continue
+            break
         try:
             reasoner(instances)
         except Exception as exc:
+            if reasoner_unavailable(exc):
+                raise
             (forge / "HERMIT.md").write_text(str(exc), encoding="utf-8")
             if attempt == 2:
                 return [], quarantined + [
