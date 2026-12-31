@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 
@@ -208,6 +209,106 @@ def test_certified_vocabulary_refuses_a_minted_class() -> None:
         pytest.fail(f"certified TBox missing at {CERTIFIED_OWL}")
     labels = {item.label.casefold() for item in class_verbalizations()}
     assert "notarealsdgclass999" not in labels
+
+
+def test_local_harnesses_are_the_blacksmiths() -> None:
+    from gaius.engine.services.ontology_buffer.forge import forge_harness_key
+
+    assert forge_harness_key("prime-agent") == "prime-agent"
+    assert forge_harness_key("grok-build") == "grok-build"
+    assert forge_harness_key("thinking") == "thinking"
+    facade = "http://127.0.0.1:9890/v1"
+    assert forge_harness_key(
+        "vibe", vibe_args=f"--base-url {facade}", facade=facade,
+    ) == "vibe"
+    with pytest.raises(RuntimeError, match="BADHARNESS"):
+        forge_harness_key("grok")
+    with pytest.raises(RuntimeError, match="BADHARNESS"):
+        forge_harness_key("vibe", vibe_args="--model mistral-large", facade=facade)
+
+
+def test_the_session_may_repair_once_and_a_kb_note_stays_on_the_lane(tmp_path) -> None:
+    omn_good = (
+        "Individual: <https://signals.zndx.org/sdg/aperture#farm>\n"
+        "  Types: <https://signals.zndx.org/sdg#ProspectRole>\n"
+        "  Facts: <https://signals.zndx.org/sdg#effectiveDuring> "
+        "<https://signals.zndx.org/sdg/aperture#tr-farm>\n"
+        '  Annotations: rdfs:comment "Organic farmland funded as a cash-flow ETF is a prospect."\n'
+    )
+    omn_bad = omn_good.replace("is a prospect.", "is a prospect. BROKEN")
+
+    class Session:
+        def __init__(self) -> None:
+            self.prompts = 0
+
+        async def prompt(self, _message: str) -> str:
+            self.prompts += 1
+            forge = tmp_path / "current" / "aperture" / "forge"
+            body = omn_bad if self.prompts == 1 else omn_good
+            (forge / "schema" / "schema.omn").write_text(body, encoding="utf-8")
+            (forge / "lanes" / "append" / "kb.md").write_text(
+                "---\nid: kb1\nbuffer: kb\nsalience: 0.4\n"
+                "at: 2026-12-31T00:00:00+00:00\n"
+                "kb: current/prospects/xom/synthesis.md\n"
+                "---\nExxon context from the knowledge base.\n",
+                encoding="utf-8",
+            )
+            return "forged"
+
+        async def close(self) -> None:
+            return None
+
+    def _reasoner(instances: list[Instance]) -> None:
+        if any("BROKEN" in item.narrative for item in instances):
+            raise RuntimeError("inconsistent")
+
+    session = Session()
+    register, _quarantine = asyncio.run(advance_schema(
+        [RawEntry("farm", "prospects", "Organic farmland and a cash-flow ETF.", NOW, 0.8)],
+        index=[PROSPECT],
+        reasoner=_reasoner,
+        session=session,
+        forge_root=tmp_path,
+    ))
+    assert session.prompts == 2
+    assert register.schema.instances[0].class_iri == PROSPECT.iri
+    assert any("current/prospects/xom/synthesis.md" in claim.text for claim in register.append_lane)
+
+
+def test_a_second_hermit_rejection_does_not_swap(tmp_path) -> None:
+    omn = (
+        "Individual: <https://signals.zndx.org/sdg/aperture#farm>\n"
+        "  Types: <https://signals.zndx.org/sdg#ProspectRole>\n"
+        "  Facts: <https://signals.zndx.org/sdg#effectiveDuring> "
+        "<https://signals.zndx.org/sdg/aperture#tr-farm>\n"
+        '  Annotations: rdfs:comment "Organic farmland is a prospect. BROKEN"\n'
+    )
+
+    class Session:
+        def __init__(self) -> None:
+            self.prompts = 0
+
+        async def prompt(self, _message: str) -> str:
+            self.prompts += 1
+            forge = tmp_path / "current" / "aperture" / "forge"
+            (forge / "schema" / "schema.omn").write_text(omn, encoding="utf-8")
+            return "still broken"
+
+    register, quarantined = asyncio.run(advance_schema(
+        [RawEntry("farm", "prospects", "Organic farmland stays in the harvest.", NOW, 0.8)],
+        index=[PROSPECT],
+        reasoner=lambda _instances: (_ for _ in ()).throw(RuntimeError("inconsistent")),
+        session=Session(),
+        forge_root=tmp_path,
+    ))
+    assert register.schema.instances == []
+    assert quarantined
+
+
+def test_structuring_does_not_call_scheduler_complete() -> None:
+    root = Path(__file__).resolve().parents[2] / "src" / "gaius" / "engine" / "services" / "ontology_buffer"
+    text = "\n".join(path.read_text(encoding="utf-8") for path in root.glob("*.py"))
+    assert "Scheduler" not in text
 
 
 def test_hermit_accepts_or_refuses_closed() -> None:

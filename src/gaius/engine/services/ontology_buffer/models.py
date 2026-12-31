@@ -20,6 +20,13 @@ GURU_UNSLICED = (
     "  Guru: #OB.00000002.UNSLICED\n"
     "  The entry stays on the ring."
 )
+GURU_BADHARNESS = (
+    "This forge does not use that ACP harness.\n"
+    "  Guru: #OB.00000006.BADHARNESS\n"
+    "  prime-agent and grok-build are allowed. "
+    "mistral-vibe is allowed only when its arguments name the local facade. "
+    "A hosted model is refused."
+)
 
 
 @dataclass

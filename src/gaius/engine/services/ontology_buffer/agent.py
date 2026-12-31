@@ -158,35 +158,6 @@ def thinking_budget() -> int:
     return REASONING_MAX_TOKENS
 
 
-async def local_complete(prompt: str) -> str:
-    """One Engine/Complete on the heavy local model."""
-    from gaius.client import get_grpc_client
-    from gaius.engine.services.cognition_logic import _validate_complete_response
-
-    client = await get_grpc_client()
-    if client is None:
-        raise RuntimeError(f"{GURU_AGENT}\n  thinking is not connected")
-    try:
-        response = await client.call(
-            service="Scheduler",
-            action="complete",
-            params={
-                "prompt": prompt,
-                "system_prompt": (
-                    "You express harvested text as one SDG individual. "
-                    "You answer with one JSON object. You use only a class_iri "
-                    "from the menu."
-                ),
-                "agent": "thinking",
-                "max_tokens": REASONING_MAX_TOKENS,
-            },
-        )
-    except Exception as exc:
-        raise RuntimeError(f"{GURU_AGENT}\n  {exc}") from exc
-    text, _tokens = _validate_complete_response(response, context="ontology_buffer")
-    return text
-
-
 def _object(raw: str) -> dict:
     text = (raw or "").strip()
     start = text.find("{")

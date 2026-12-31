@@ -17,7 +17,6 @@ import numpy as np
 from gaius.core.budgets import REASONING_MAX_TOKENS
 from gaius.engine.services.agenda_notes import kb_root_from_env
 from gaius.engine.services.buffer_store import BUFFERS
-from gaius.engine.services.ontology_buffer.agent import local_complete
 from gaius.engine.services.ontology_buffer.cycle import (
     advance_schema,
     schema_passages,
@@ -235,8 +234,8 @@ async def run_portfolio_cycle(
         harvested,
         index=_sdg_index(),
         slicer=_slice,
-        complete=local_complete,
-        render_now=True,
+        use_acp=True,
+        forge_root=root,
         now=now,
     )
     await flush_slices(pool, sliced)

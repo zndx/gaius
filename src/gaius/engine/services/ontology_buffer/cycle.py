@@ -31,6 +31,9 @@ async def advance_schema(
     slicer: Callable[[RawEntry], None] | None = None,
     structurer: Callable | None = None,
     complete: Callable | None = None,
+    session: object | None = None,
+    use_acp: bool = False,
+    forge_root: Path | None = None,
     now: datetime | None = None,
     render_now: bool = False,
 ) -> tuple[DualRegister, list[Quarantine]]:
@@ -41,6 +44,11 @@ async def advance_schema(
     """
     moment = now or datetime.now(timezone.utc)
     register = register or DualRegister()
+    if use_acp or session is not None:
+        return await _acp_forge(
+            entries, register, index, reasoner if reasoner is not None else hermit_reasoner,
+            session, forge_root,
+        )
     rings = _rings(entries, slicer)
     pairs = disjoint or set()
     checker = reasoner if reasoner is not None else hermit_reasoner
@@ -55,6 +63,60 @@ async def advance_schema(
     if render_now and register.render_lane:
         quarantined.extend(await _commit(register, index, pairs, checker, writer, moment))
     return register, quarantined
+
+
+async def _acp_forge(entries, register, index, reasoner, session, forge_root):
+    from gaius.engine.services.ontology_buffer.forge import (
+        forge_session,
+        materialize,
+        read_lanes,
+    )
+
+    root = forge_root or Path.cwd()
+    forge = materialize(
+        root,
+        entries,
+        index,
+        lanes={"append": register.append_lane, "render": register.render_lane},
+    )
+    own = session is None
+    if own:
+        session = await _open_session()
+    try:
+        instances, quarantined = await forge_session(forge, session, reasoner)
+    finally:
+        if own and hasattr(session, "close"):
+            await session.close()
+    if instances:
+        register.schema = merge(register.schema, instances)
+    for claim in read_lanes(forge):
+        if claim.source_id not in {item.source_id for item in register.append_lane}:
+            register.append_lane.append(claim)
+    return register, quarantined
+
+
+async def _open_session():
+    import os
+
+    from gaius.acp.client import ACPConfig, GaiusACPClient, load_acp_agent_selection
+    from gaius.engine.services.ontology_buffer.forge import forge_harness_key
+    from gaius.engine.services.ontology_buffer.agent import GURU_AGENT
+
+    try:
+        key = forge_harness_key(load_acp_agent_selection())
+    except RuntimeError:
+        raise
+    repo = os.environ.get("DEVENV_ROOT") or os.getcwd()
+    client = GaiusACPClient(ACPConfig(
+        agent=key,
+        working_directory=str(repo),
+        github_repo="",
+    ))
+    try:
+        await client.connect()
+    except Exception as exc:
+        raise RuntimeError(f"{GURU_AGENT}\n  {exc}") from exc
+    return client
 
 
 def _default_structurer(complete: Callable | None):
