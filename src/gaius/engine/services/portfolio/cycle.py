@@ -1,11 +1,9 @@
-"""One portfolio cycle over the aperture.
+"""One portfolio cycle over the attention schema.
 
-The watchlist file is not read. Thinking reads passages from every
-buffer, including rows compaction has closed, and from the knowledge
-base. A symbol is allowed when the cited passage contains the ticker.
-The optimizer then marks a paper book. The Agenda card is that book,
-and the same reading is written back to the knowledge base so the next
-cycle can see it.
+Salience decides which harvested entries stay on the rings. The schema
+admits a class only when the prose names one the certified TBox already
+has, and HermiT has accepted the render. The book is marked from those
+instances. The landscape file is a printing of that schema.
 """
 
 from __future__ import annotations
@@ -19,17 +17,21 @@ import numpy as np
 from gaius.core.budgets import REASONING_MAX_TOKENS
 from gaius.engine.services.agenda_notes import kb_root_from_env
 from gaius.engine.services.buffer_store import BUFFERS
+from gaius.engine.services.ontology_buffer.cycle import (
+    advance_schema,
+    schema_passages,
+    write_printing,
+)
+from gaius.engine.services.ontology_buffer.register import entry_from_harvest
+from gaius.engine.services.ontology_buffer.slices import flush_slices
+from gaius.engine.services.ontology_buffer.warehouse import land as land_schema
 from gaius.engine.services.portfolio.aperture import (
     NOVEL_PRICE_LIMIT,
     PASSAGE_SQL,
-    buffer_passage,
     carried_symbols,
-    choose_passages,
-    read_kb_passages,
     render_dossier,
     render_landscape,
     share_calendar,
-    thought_passage,
     write_dossier,
 )
 from gaius.engine.services.portfolio.optimize import (
@@ -205,16 +207,6 @@ async def run_portfolio_cycle(
     async with pool.acquire() as conn:
         await conn.execute(ENSURE_SQL)
         rows = await conn.fetch(PASSAGE_SQL, list(BUFFERS), since, mid)
-        thoughts = await conn.fetch(
-            """
-            SELECT id::text AS id, left(content, 6000) AS content, created_at
-              FROM cognition_thoughts
-             WHERE created_at > $1
-             ORDER BY created_at DESC
-             LIMIT 40
-            """,
-            since,
-        )
         latest = await conn.fetchrow(
             """
             SELECT lines, support, as_of
@@ -225,17 +217,32 @@ async def run_portfolio_cycle(
             """
         )
     seen: set[str] = set()
-    buffer_passages = []
+    harvested = []
+    sliced: list = []
+
+    def _slice(entry) -> None:
+        sliced.append(entry)
+        entry.sliced = True
+
     for record in rows:
         if record["id"] in seen:
             continue
         seen.add(record["id"])
-        buffer_passages.append(buffer_passage(dict(record)))
-    for record in thoughts:
-        buffer_passages.append(thought_passage(dict(record)))
+        harvested.append(_harvest(record, now))
     root = kb_root_from_env()
-    kb_passages = read_kb_passages(root, now)
-    chosen = choose_passages(buffer_passages, kb_passages, now=now)
+    register, _quarantine = advance_schema(
+        harvested,
+        index=_sdg_index(),
+        slicer=_slice,
+        render_now=True,
+        now=now,
+    )
+    await flush_slices(pool, sliced)
+    schema_land = (
+        await land_schema(register.schema.instances) if register.schema.instances else {}
+    )
+    write_printing(root, register.schema)
+    chosen = schema_passages(register.schema)
     held_bp, previous = _held(latest)
     held = set(held_bp) - {CASH}
     if not chosen and not held:
@@ -276,8 +283,7 @@ async def run_portfolio_cycle(
     gaps = [*gaps, *overflow]
     parsed["novel"] = [view for view in sleeve if view["symbol"] in kept]
     prices = {symbol: bars for symbol, bars in prices.items() if symbol in set(kept)}
-    memory = [*buffer_passages, *kb_passages]
-    _write_reading(root, now, chosen, held, parsed, gaps, memory=memory)
+    _write_reading(root, now, chosen, held, parsed, gaps, memory=chosen)
     if not kept:
         raise RuntimeError(f"{GURU_PRICE}\n  no held or endorsed name could be priced")
     cands = [_candidate(symbol, chosen) for symbol in kept]
@@ -297,7 +303,7 @@ async def run_portfolio_cycle(
         gaps=gaps,
     )
     _write_reading(
-        root, now, chosen, held, parsed, gaps, memory=memory,
+        root, now, chosen, held, parsed, gaps, memory=chosen,
         decision=marked["decision"], as_of=marked["as_of"],
     )
     warehouse = await _land_warehouse(prices, marked)
@@ -312,7 +318,40 @@ async def run_portfolio_cycle(
         "in_well": marked["in_well"],
         "title": marked["title"],
         "warehouse": warehouse,
+        "schema": schema_land,
     }
+
+
+def _harvest(record: Any, now: datetime):
+    import json as _json
+
+    meta = record["metadata"] or {}
+    if isinstance(meta, str):
+        meta = _json.loads(meta or "{}")
+    raw = meta.get("salience") if isinstance(meta, dict) else None
+    try:
+        salience = float(raw) if raw is not None else None
+    except (TypeError, ValueError):
+        salience = None
+    at = record["created_at"] if isinstance(record["created_at"], datetime) else now
+    return entry_from_harvest(
+        id=str(record["id"]),
+        buffer=str(record["buffer"]),
+        text=str(record["content"] or ""),
+        at=at,
+        salience=salience,
+    )
+
+
+def _sdg_index():
+    from gaius.agents.theta.tbox import class_verbalizations
+    from gaius.engine.services.ontology_buffer.models import ClassRef
+
+    return [
+        ClassRef(iri=item.iri, label=item.label)
+        for item in class_verbalizations()
+        if len(item.label or "") >= 4
+    ]
 
 
 def _held(latest: Any) -> tuple[dict[str, int], tuple[str, ...]]:
