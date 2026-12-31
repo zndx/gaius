@@ -44,11 +44,12 @@ https://signals.zndx.org/sdg/aperture#<id>, a class from schema/MENU.md, the
 fact sdg:effectiveDuring pointing at a temporal region, and an rdfs:comment
 that keeps the harvested facts in sentences and uses the class label as ordinary words.
 Do not mint a class. List any sample you cannot express in QUARANTINE.md.
-Read salience/RUBRIC.md before you score anything. Write one file per sample at
-salience/judgments/<id>.md with score, competes_with, and reason. A score with no
-reason is discarded, and an individual with no judgment is not admitted.
-When a judgment shows the rubric did not separate two samples, revise RUBRIC.md
-and leave the earlier judgment files in place.
+Read the rubric at {rubric} before you score anything. Write the score on the
+ring file itself, in its header, next to the harvest: salience, competes_with,
+and reason. The score lives with that sample. Do not open a ledger of judgment
+files. A score with no reason is discarded, and an individual with no judgment
+is not admitted. When a judgment shows the rubric did not separate two samples,
+revise the rubric in place. Its previous text is kept as an antecedent.
 
 Scratchpad:
 {forge}
@@ -56,8 +57,7 @@ Scratchpad:
 
 REPAIR_PROMPT = """HermiT rejected schema/schema.omn. The report is in HERMIT.md.
 Repair schema/schema.omn. Keep classes inside schema/MENU.md. Keep the harvested
-facts in the comments. Do not mint a class. Do not delete salience/RUBRIC.md or
-earlier files under salience/judgments/.
+facts in the comments. Do not mint a class. Do not delete the salience rubric.
 
 Scratchpad:
 {forge}
@@ -157,7 +157,7 @@ def read_lanes(forge: Path) -> list[Claim]:
                     buffer=header.get("buffer") or "kb",
                     text=text,
                     at=at,
-                    salience=float(header.get("salience") or 0.5),
+                    salience=_score(header.get("salience")),
                 )
             )
     return found
@@ -219,9 +219,11 @@ def read_schema(forge: Path, menu: list[ClassRef]) -> tuple[list[Instance], list
 async def forge_session(forge: Path, session, reasoner) -> tuple[list[Instance], list[Quarantine]]:
     """Prompt the harness, then once more if HermiT rejects the file."""
     menu = _menu(forge)
+    rubric = _salience_dir(forge) / "RUBRIC.md"
+    before = rubric.read_text(encoding="utf-8") if rubric.is_file() else ""
     quarantined: list[Quarantine] = []
     for attempt, template in enumerate((FORGE_PROMPT, REPAIR_PROMPT), start=1):
-        await session.prompt(template.replace("{forge}", str(forge)))
+        await session.prompt(_fill(template, forge))
         instances, bad = read_schema(forge, menu)
         quarantined = bad
         if not instances:
@@ -235,7 +237,9 @@ async def forge_session(forge: Path, session, reasoner) -> tuple[list[Instance],
                     Quarantine("schema", "schema", str(exc), "HermiT rejected the repair"),
                 ]
             continue
+        record_antecedent(forge, before)
         return instances, quarantined
+    record_antecedent(forge, before)
     return [], quarantined
 
 
@@ -282,38 +286,74 @@ something the schema, or another sample in this forge, already holds.
 """
 
 
+def _salience_dir(forge: Path) -> Path:
+    """KB home of the rubric. Sibling of the forge scratchpad, not a judgment ledger."""
+    return forge.parent / "salience"
+
+
 def _ensure_salience(forge: Path) -> None:
-    """The rubric survives later materializations. Judgments accumulate beside it."""
-    folder = forge / "salience"
-    (folder / "judgments").mkdir(parents=True, exist_ok=True)
+    folder = _salience_dir(forge)
+    folder.mkdir(parents=True, exist_ok=True)
     rubric = folder / "RUBRIC.md"
     if not rubric.exists():
         rubric.write_text(RUBRIC, encoding="utf-8")
 
 
+def record_antecedent(forge: Path, before: str) -> None:
+    """Keep the previous rubric when the session changes it. Not a per-sample log."""
+    rubric = _salience_dir(forge) / "RUBRIC.md"
+    if not before or not rubric.is_file():
+        return
+    after = rubric.read_text(encoding="utf-8")
+    if after == before:
+        return
+    from datetime import datetime, timezone
+
+    folder = _salience_dir(forge) / "antecedents"
+    folder.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    (folder / f"{stamp}.md").write_text(before, encoding="utf-8")
+
+
 def read_judgments(forge: Path) -> dict[str, SalienceJudgment]:
-    """Judgments the ACP session wrote under salience/judgments. A bare score does not count."""
-    folder = forge / "salience" / "judgments"
-    if not folder.is_dir():
-        return {}
+    """Scores written on the ring and lane files. A bare score does not count."""
     found: dict[str, SalienceJudgment] = {}
-    for path in sorted(folder.glob("*.md")):
-        fields: dict[str, str] = {}
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if ":" not in line:
-                continue
-            key, value = line.split(":", 1)
-            fields[key.strip()] = value.strip()
-        ident = fields.get("id") or path.stem
-        reason = " ".join(fields.get("reason", "").split())
-        competes = " ".join(fields.get("competes_with", "").split())
-        try:
-            score = float(fields.get("score", ""))
-        except ValueError:
+    for folder_name in ("rings", "lanes"):
+        root = forge / folder_name
+        if not root.is_dir():
             continue
-        if competes and len(reason) >= 40 and 0.0 <= score <= 1.0:
-            found[ident] = SalienceJudgment(ident, score, competes, reason)
+        for path in sorted(root.rglob("*.md")):
+            header, _body = _split(path.read_text(encoding="utf-8"))
+            judgment = _judgment(header, header.get("id") or path.stem)
+            if judgment is not None:
+                found[judgment.id] = judgment
     return found
+
+
+def _judgment(header: dict[str, str], ident: str) -> SalienceJudgment | None:
+    reason = " ".join(header.get("reason", "").split())
+    competes = " ".join(header.get("competes_with", "").split())
+    try:
+        score = float(header.get("salience", ""))
+    except ValueError:
+        return None
+    if not ident or not competes or len(reason) < 40 or not 0.0 <= score <= 1.0:
+        return None
+    return SalienceJudgment(ident, score, competes, reason)
+
+
+def _score(raw: str | None) -> float:
+    try:
+        return float(raw or "")
+    except ValueError:
+        return 0.0
+
+
+def _fill(template: str, forge: Path) -> str:
+    return (
+        template.replace("{forge}", str(forge))
+        .replace("{rubric}", str(_salience_dir(forge) / "RUBRIC.md"))
+    )
 
 
 def apply_judgments(entries: list[RawEntry], forge: Path) -> None:

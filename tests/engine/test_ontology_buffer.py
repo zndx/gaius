@@ -246,14 +246,9 @@ def test_the_session_may_repair_once_and_a_kb_note_stays_on_the_lane(tmp_path) -
             forge = tmp_path / "current" / "aperture" / "forge"
             body = omn_bad if self.prompts == 1 else omn_good
             (forge / "schema" / "schema.omn").write_text(body, encoding="utf-8")
-            (forge / "salience" / "judgments").mkdir(parents=True, exist_ok=True)
-            (forge / "salience" / "judgments" / "farm.md").write_text(
-                "id: farm\n"
-                "score: 0.82\n"
-                "competes_with: the held energy names already in the schema\n"
-                "reason: The farmland note is not attended yet and it changes which real asset the schema holds.\n",
-                encoding="utf-8",
-            )
+            _judge(forge / "rings" / "prospects" / "farm.md", "0.82",
+                   "the held energy names already in the schema",
+                   "The farmland note is not attended yet and it changes which real asset the schema holds.")
             (forge / "lanes" / "append" / "kb.md").write_text(
                 "---\nid: kb1\nbuffer: kb\nsalience: 0.4\n"
                 "at: 2026-12-31T00:00:00+00:00\n"
@@ -300,14 +295,9 @@ def test_a_second_hermit_rejection_does_not_swap(tmp_path) -> None:
             self.prompts += 1
             forge = tmp_path / "current" / "aperture" / "forge"
             (forge / "schema" / "schema.omn").write_text(omn, encoding="utf-8")
-            (forge / "salience" / "judgments").mkdir(parents=True, exist_ok=True)
-            (forge / "salience" / "judgments" / "farm.md").write_text(
-                "id: farm\n"
-                "score: 0.4\n"
-                "competes_with: the farmland note already staged in the schema\n"
-                "reason: The note repeats an asset the schema already attends and should not displace it.\n",
-                encoding="utf-8",
-            )
+            _judge(forge / "rings" / "prospects" / "farm.md", "0.4",
+                   "the farmland note already staged in the schema",
+                   "The note repeats an asset the schema already attends and should not displace it.")
             return "still broken"
 
     register, quarantined = asyncio.run(advance_schema(
@@ -329,30 +319,31 @@ def test_an_unjudged_sample_is_not_attended_and_a_bare_score_is_not_a_judgment()
 
 
 def test_a_reasoned_salience_is_what_the_schema_keeps(tmp_path) -> None:
-    from gaius.engine.services.ontology_buffer.forge import materialize, read_judgments, read_schema
+    from gaius.engine.services.ontology_buffer.forge import (
+        materialize,
+        read_judgments,
+        read_schema,
+        record_antecedent,
+    )
 
     entry = RawEntry("farm", "prospects", "Organic farmland and a cash-flow ETF.", NOW, 0.0)
     forge = materialize(tmp_path, [entry], [PROSPECT])
-    assert "unjudged" in (forge / "rings" / "prospects" / "farm.md").read_text(encoding="utf-8")
-    rubric = forge / "salience" / "RUBRIC.md"
-    assert "instead of" in rubric.read_text(encoding="utf-8")
-    rubric.write_text(rubric.read_text(encoding="utf-8") + "\nA farmland note competes with held energy names.\n", encoding="utf-8")
-    judgments_dir = forge / "salience" / "judgments"
-    (judgments_dir / "short.md").write_text(
-        "id: short\nscore: 0.9\ncompetes_with: nothing\nreason: short\n",
+    note = forge / "rings" / "prospects" / "farm.md"
+    assert "unjudged" in note.read_text(encoding="utf-8")
+    rubric = forge.parent / "salience" / "RUBRIC.md"
+    before = rubric.read_text(encoding="utf-8")
+    assert "instead of" in before
+    _judge(note, "0.2", "nothing", "short")
+    _judge(note, "0.82", "the held energy names",
+           "The farmland note changes which real asset the schema attends.")
+    bare = forge / "rings" / "ambient" / "bare.md"
+    bare.write_text(
+        "---\nid: bare\nbuffer: ambient\nsalience: 0.9\n"
+        "competes_with: nothing\nreason: short\n---\nno real judgment\n",
         encoding="utf-8",
     )
-    (judgments_dir / "farm.md").write_text(
-        "id: farm\nscore: 0.82\n"
-        "competes_with: the held energy names\n"
-        "reason: The farmland note changes which real asset the schema attends.\n",
-        encoding="utf-8",
-    )
-    again = materialize(tmp_path, [entry], [PROSPECT])
-    assert "farmland note competes" in (again / "salience" / "RUBRIC.md").read_text(encoding="utf-8")
-    assert (again / "salience" / "judgments" / "farm.md").is_file()
-    judgments = read_judgments(again)
-    assert "short" not in judgments
+    judgments = read_judgments(forge)
+    assert "bare" not in judgments
     assert judgments["farm"].score == 0.82
     (forge / "schema" / "schema.omn").write_text(
         "Individual: <https://signals.zndx.org/sdg/aperture#farm>\n"
@@ -365,6 +356,31 @@ def test_a_reasoned_salience_is_what_the_schema_keeps(tmp_path) -> None:
     instances, bad = read_schema(forge, [PROSPECT])
     assert bad == []
     assert instances[0].salience == 0.82
+    rubric.write_text(before + "\nA farmland note competes with held energy names.\n", encoding="utf-8")
+    record_antecedent(forge, before)
+    again = materialize(tmp_path, [entry], [PROSPECT])
+    kept = (again.parent / "salience" / "RUBRIC.md").read_text(encoding="utf-8")
+    assert "farmland note competes" in kept
+    antecedents = list((again.parent / "salience" / "antecedents").glob("*.md"))
+    assert len(antecedents) == 1
+    assert "instead of" in antecedents[0].read_text(encoding="utf-8")
+    assert not (again / "salience").exists()
+    assert "unjudged" in (again / "rings" / "prospects" / "farm.md").read_text(encoding="utf-8")
+
+
+def _judge(path: Path, score: str, competes: str, reason: str) -> None:
+    text = path.read_text(encoding="utf-8")
+    header, body = text.split("\n---\n", 1)
+    lines = [
+        line for line in header.splitlines()
+        if not line.startswith(("salience:", "competes_with:", "reason:"))
+    ]
+    lines.extend([
+        f"salience: {score}",
+        f"competes_with: {competes}",
+        f"reason: {reason}",
+    ])
+    path.write_text("\n".join(lines) + "\n---\n" + body, encoding="utf-8")
 
 
 def test_structuring_does_not_call_scheduler_complete() -> None:
