@@ -39,6 +39,8 @@ class RawEntry:
     at: datetime
     salience: float
     sliced: bool = False
+    # False means nobody has judged this sample. A default number is not a judgment.
+    judged: bool = False
 
 
 @dataclass(frozen=True)

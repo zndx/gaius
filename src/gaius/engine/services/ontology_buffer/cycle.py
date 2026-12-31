@@ -87,6 +87,9 @@ async def _acp_forge(entries, register, index, reasoner, session, forge_root):
     finally:
         if own and hasattr(session, "close"):
             await session.close()
+    from gaius.engine.services.ontology_buffer.forge import apply_judgments
+
+    apply_judgments(entries, forge)
     if instances:
         register.schema = merge(register.schema, instances)
     for claim in read_lanes(forge):

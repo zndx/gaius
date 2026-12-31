@@ -60,5 +60,6 @@ def entry_from_harvest(
     at,
     salience: float | None = None,
 ) -> RawEntry:
-    score = 0.5 if salience is None else float(salience)
-    return RawEntry(id=id, buffer=buffer, text=text, at=at, salience=score)
+    if salience is None:
+        return RawEntry(id=id, buffer=buffer, text=text, at=at, salience=0.0, judged=False)
+    return RawEntry(id=id, buffer=buffer, text=text, at=at, salience=float(salience), judged=True)

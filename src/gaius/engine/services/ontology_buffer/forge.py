@@ -44,6 +44,12 @@ https://signals.zndx.org/sdg/aperture#<id>, a class from schema/MENU.md, the
 fact sdg:effectiveDuring pointing at a temporal region, and an rdfs:comment
 that keeps the harvested facts in sentences and uses the class label as ordinary words.
 Do not mint a class. List any sample you cannot express in QUARANTINE.md.
+Write SALIENCE.md. Salience is your judgment that this sample should be attended
+now instead of something already in the schema or in the other samples. It is not
+a default, not the length of the text, and not the mere presence of a ticker.
+For each id give a score from 0 to 1, name what it competes with, and give a reason
+of at least a sentence. A score with no reason is discarded, and an individual
+with no judgment is not admitted.
 
 Scratchpad:
 {forge}
@@ -98,7 +104,7 @@ def materialize(
             forge / "rings" / entry.buffer / f"{_safe(entry.id)}.md",
             entry.id,
             entry.buffer,
-            entry.salience,
+            f"{entry.salience:.2f}" if entry.judged else "unjudged",
             entry.at.isoformat(),
             "",
             entry.text,
@@ -109,7 +115,7 @@ def materialize(
                 forge / "lanes" / lane / f"{_safe(claim.source_id)}.md",
                 claim.source_id,
                 claim.buffer,
-                claim.salience,
+                f"{claim.salience:.2f}",
                 claim.at.isoformat(),
                 "",
                 claim.text,
@@ -185,6 +191,10 @@ def read_schema(forge: Path, menu: list[ClassRef]) -> tuple[list[Instance], list
         if harvested and not _keeps(harvested, narrative, ref.label):
             bad.append(Quarantine(source, "schema", narrative, "the narrative dropped the harvested facts"))
             continue
+        judgment = read_judgments(forge).get(source)
+        if judgment is None:
+            bad.append(Quarantine(source, "schema", narrative, "salience was not judged"))
+            continue
         instances.append(
             Instance(
                 individual_iri=iri,
@@ -198,7 +208,7 @@ def read_schema(forge: Path, menu: list[ClassRef]) -> tuple[list[Instance], list
                 source_slice_id=source,
                 buffer="forge",
                 proof_count=1,
-                salience=0.5,
+                salience=judgment.score,
                 manchester=match.group(0),
             )
         )
@@ -249,6 +259,58 @@ def _keeps(source: str, narrative: str, label: str) -> bool:
     return any(word.casefold() in folded for word in anchors)
 
 
+class SalienceJudgment:
+    def __init__(self, ident: str, score: float, competes_with: str, reason: str) -> None:
+        self.id = ident
+        self.score = score
+        self.competes_with = competes_with
+        self.reason = reason
+
+
+def read_judgments(forge: Path) -> dict[str, SalienceJudgment]:
+    """Judgments the ACP session wrote. A bare score does not count."""
+    path = forge / "SALIENCE.md"
+    if not path.is_file():
+        return {}
+    found: dict[str, SalienceJudgment] = {}
+    current: dict[str, str] = {}
+
+    def _flush() -> None:
+        ident = current.get("id", "").strip()
+        reason = " ".join(current.get("reason", "").split())
+        competes = " ".join(current.get("competes_with", "").split())
+        try:
+            score = float(current.get("score", ""))
+        except ValueError:
+            current.clear()
+            return
+        if ident and competes and len(reason) >= 40 and 0.0 <= score <= 1.0:
+            found[ident] = SalienceJudgment(ident, score, competes, reason)
+        current.clear()
+
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.startswith("## "):
+            _flush()
+            current["id"] = line[3:].strip()
+            continue
+        if ":" in line and current.get("id"):
+            key, value = line.split(":", 1)
+            current[key.strip()] = value.strip()
+    _flush()
+    return found
+
+
+def apply_judgments(entries: list[RawEntry], forge: Path) -> None:
+    """Replace casual scores with the session's judgments."""
+    judgments = read_judgments(forge)
+    for entry in entries:
+        judgment = judgments.get(entry.id)
+        if judgment is None:
+            continue
+        entry.salience = judgment.score
+        entry.judged = True
+
+
 def _facade() -> str:
     from gaius.acp.client import thinking_facade_url
 
@@ -276,7 +338,7 @@ def _safe(value: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "-", value).strip("-") or "sample"
 
 
-def _write_note(path: Path, ident: str, buffer: str, salience: float, at: str, kb: str, body: str) -> None:
+def _write_note(path: Path, ident: str, buffer: str, salience: str, at: str, kb: str, body: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     kb_line = f"kb: {kb}\n" if kb else ""
     path.write_text(

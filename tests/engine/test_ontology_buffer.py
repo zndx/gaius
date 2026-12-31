@@ -21,7 +21,7 @@ CONTINUANT = ClassRef(iri="https://signals.zndx.org/sdg#MaterialEntity", label="
 
 
 def _entry(name: str, text: str, salience: float = 0.5) -> RawEntry:
-    return RawEntry(id=name, buffer=name, text=text, at=NOW, salience=salience)
+    return RawEntry(id=name, buffer=name, text=text, at=NOW, salience=salience, judged=True)
 
 
 def test_round_robin_takes_one_salient_entry_from_each_ring() -> None:
@@ -246,6 +246,13 @@ def test_the_session_may_repair_once_and_a_kb_note_stays_on_the_lane(tmp_path) -
             forge = tmp_path / "current" / "aperture" / "forge"
             body = omn_bad if self.prompts == 1 else omn_good
             (forge / "schema" / "schema.omn").write_text(body, encoding="utf-8")
+            (forge / "SALIENCE.md").write_text(
+                "## farm\n"
+                "score: 0.82\n"
+                "competes_with: the held energy names already in the schema\n"
+                "reason: The farmland note is not attended yet and it changes which real asset the schema holds.\n",
+                encoding="utf-8",
+            )
             (forge / "lanes" / "append" / "kb.md").write_text(
                 "---\nid: kb1\nbuffer: kb\nsalience: 0.4\n"
                 "at: 2026-12-31T00:00:00+00:00\n"
@@ -292,6 +299,13 @@ def test_a_second_hermit_rejection_does_not_swap(tmp_path) -> None:
             self.prompts += 1
             forge = tmp_path / "current" / "aperture" / "forge"
             (forge / "schema" / "schema.omn").write_text(omn, encoding="utf-8")
+            (forge / "SALIENCE.md").write_text(
+                "## farm\n"
+                "score: 0.4\n"
+                "competes_with: the farmland note already staged in the schema\n"
+                "reason: The note repeats an asset the schema already attends and should not displace it.\n",
+                encoding="utf-8",
+            )
             return "still broken"
 
     register, quarantined = asyncio.run(advance_schema(
@@ -303,6 +317,41 @@ def test_a_second_hermit_rejection_does_not_swap(tmp_path) -> None:
     ))
     assert register.schema.instances == []
     assert quarantined
+
+
+def test_an_unjudged_sample_is_not_attended_and_a_bare_score_is_not_a_judgment() -> None:
+    ring = RawRing("prospects", capacity=4)
+    ring.add(RawEntry("old", "prospects", "already judged", NOW, 0.2, judged=True))
+    ring.add(RawEntry("new", "prospects", "not judged yet", NOW, 0.99, judged=False))
+    assert ring.salient(set()).id == "old"
+
+
+def test_a_reasoned_salience_is_what_the_schema_keeps(tmp_path) -> None:
+    from gaius.engine.services.ontology_buffer.forge import materialize, read_judgments, read_schema
+
+    entry = RawEntry("farm", "prospects", "Organic farmland and a cash-flow ETF.", NOW, 0.0)
+    forge = materialize(tmp_path, [entry], [PROSPECT])
+    assert "unjudged" in (forge / "rings" / "prospects" / "farm.md").read_text(encoding="utf-8")
+    (forge / "SALIENCE.md").write_text(
+        "## farm\nscore: 0.9\ncompetes_with: nothing\nreason: short\n"
+        "## farm\nscore: 0.82\n"
+        "competes_with: the held energy names\n"
+        "reason: The farmland note changes which real asset the schema attends.\n",
+        encoding="utf-8",
+    )
+    judgments = read_judgments(forge)
+    assert judgments["farm"].score == 0.82
+    (forge / "schema" / "schema.omn").write_text(
+        "Individual: <https://signals.zndx.org/sdg/aperture#farm>\n"
+        "  Types: <https://signals.zndx.org/sdg#ProspectRole>\n"
+        "  Facts: <https://signals.zndx.org/sdg#effectiveDuring> "
+        "<https://signals.zndx.org/sdg/aperture#tr-farm>\n"
+        '  Annotations: rdfs:comment "Organic farmland funded as a cash-flow ETF is a prospect."\n',
+        encoding="utf-8",
+    )
+    instances, bad = read_schema(forge, [PROSPECT])
+    assert bad == []
+    assert instances[0].salience == 0.82
 
 
 def test_structuring_does_not_call_scheduler_complete() -> None:

@@ -26,7 +26,7 @@ class RawRing:
     def add(self, entry: RawEntry) -> None:
         self.entries.append(entry)
         while len(self.entries) > self.capacity:
-            victim = min(self.entries, key=lambda item: (item.salience, item.at.timestamp()))
+            victim = min(self.entries, key=_retention_key)
             if not victim.sliced:
                 if self._slicer is None:
                     raise RuntimeError(f"{GURU_UNSLICED}\n  {victim.id}")
@@ -36,8 +36,13 @@ class RawRing:
             self.entries.remove(victim)
 
     def salient(self, seen: set[str]) -> RawEntry | None:
-        """Highest salience not yet sampled. Newer wins a tie."""
-        fresh = [item for item in self.entries if item.id not in seen]
+        """Highest judged salience not yet sampled. Unjudged samples are not attended."""
+        fresh = [item for item in self.entries if item.id not in seen and item.judged]
         if not fresh:
             return None
-        return max(fresh, key=lambda item: (item.salience, item.at.timestamp()))
+        return max(fresh, key=_retention_key)
+
+
+def _retention_key(item: RawEntry) -> tuple[int, float, float]:
+    """Judged samples outrank an unjudged one. Among judged, the higher score stays."""
+    return (1 if item.judged else 0, item.salience, item.at.timestamp())
