@@ -103,7 +103,9 @@ def _validate(root: Path, admitted: int) -> None:
     from gaius.engine.services.ontology_buffer.hermit import hermit_reasoner
 
     forge = root / FORGE_REL
-    instances, _bad = read_schema(forge, _menu(forge))
+    from gaius.engine.services.ontology_buffer.ground import live_labels
+
+    instances, _bad = read_schema(forge, _menu(forge), known=live_labels())
     if len(instances) < 1 or len(observation_files(forge)) < 1:
         raise RuntimeError(GURU_NOCONSOLIDATE)
     if len(instances) < admitted:

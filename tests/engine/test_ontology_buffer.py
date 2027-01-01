@@ -396,11 +396,13 @@ def test_an_observation_zettel_chains_prev_and_next(tmp_path) -> None:
                 "title": "Farmland",
                 "prose": "Organic farmland is a prospect because it changes what the schema attends.",
                 "salience": 0.82,
+                "kind": "prospect",
             },
             {
                 "title": "Grid",
                 "prose": "A regional grid changes which network the schema attends.",
                 "salience": 0.64,
+                "kind": "network",
             },
         ],
         now=NOW,
@@ -408,17 +410,20 @@ def test_an_observation_zettel_chains_prev_and_next(tmp_path) -> None:
     text = first.read_text(encoding="utf-8")
     assert prev == ""
     assert text.startswith("[[current/aperture]]\nprev: \nnext:\n")
-    assert "# Observations - 00:00:00" in text
+    assert first.name.endswith("_observations_cycle.md")
+    assert "# Observations Cycle - 00:00:00" in text
+    assert "ontology: external/sdg-corpora/ontology/sdg-ontology.owl" in text
+    assert "extensions: external/sdg-corpora/ontology/extensions" in text
     assert "observations: 2" in text
     assert "## 1. Farmland" in text
     assert "## 2. Grid" in text
-    assert "**Type:** observation | **Salience:** 0.82" in text
-    assert "**Type:** observation | **Salience:** 0.64" in text
+    assert "**Type:** prospect | **Salience:** 0.82" in text
+    assert "**Type:** network | **Salience:** 0.64" in text
     assert "because it changes" in text
     later = NOW.replace(hour=1)
     second, prev2, _ = chain_zettel(
         tmp_path,
-        [{"title": "Later", "prose": "A later observation.", "salience": 0.4}],
+        [{"title": "Later", "prose": "A later observation.", "salience": 0.4, "kind": "prospect"}],
         now=later,
     )
     assert prev2 == first.relative_to(tmp_path).as_posix()
@@ -500,6 +505,9 @@ def test_a_reason_may_omit_the_schema() -> None:
     assert "schema/schema.omn" in FORGE_PROMPT
     assert "observation-<id>.md" in FORGE_PROMPT
     assert "QUARANTINE" not in FORGE_PROMPT
+    assert "external/sdg-corpora/ontology/sdg-ontology.owl" in FORGE_PROMPT
+    assert "ontology/extensions/" in FORGE_PROMPT
+    assert "_observations_cycle.md" in FORGE_PROMPT
 
 
 def test_forge_activity_is_an_otel_span_while_the_session_runs(tmp_path) -> None:
@@ -572,10 +580,11 @@ _FARM_OMN = (
 )
 
 
-def _observation(path: Path, ident: str, reason: str, prose: str) -> None:
+def _observation(path: Path, ident: str, reason: str, prose: str, type_label: str = "prospect") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         f"---\nid: {ident}\nbuffer: prospects\nsalience: 0.82\n"
+        f"type: {type_label}\n"
         f"at: 2026-12-31T00:00:00+00:00\nreason: {reason}\n---\n{prose}\n{reason}\n",
         encoding="utf-8",
     )
@@ -654,6 +663,7 @@ def test_observations_the_session_warrants_are_a_consolidation(tmp_path: Path) -
                 "observation-grid",
                 _GRID_REASON,
                 "A regional grid changes which network the schema attends.",
+                type_label="prospect",
             )
             return "forged"
 
@@ -677,11 +687,13 @@ def test_observations_the_session_warrants_are_a_consolidation(tmp_path: Path) -
     assert result["admitted"] == 1
     assert result["observations"] == 2
     assert alerts == []
-    notes = list(tmp_path.glob("scratch/*/*_observation.md"))
+    notes = list(tmp_path.glob("scratch/*/*_observations_cycle.md"))
     assert len(notes) == 1
     filed = notes[0].read_text(encoding="utf-8")
     assert filed.startswith("[[current/aperture]]\n")
+    assert notes[0].name.endswith("_observations_cycle.md")
     assert "## 1." in filed and "## 2." in filed
+    assert "**Type:** prospect" in filed
     assert "**Salience:** 0.82" in filed
 
 
@@ -796,7 +808,7 @@ def test_latest_observation_ignores_thought_notes(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     assert latest_observation(tmp_path) is None
-    note = day / "120000_observation.md"
+    note = day / "120000_observations_cycle.md"
     note.write_text("prev: \nnext: \n\nA harvest observation.\n", encoding="utf-8")
     assert latest_observation(tmp_path) == note
 
@@ -859,3 +871,112 @@ def test_a_failed_wave_record_stays_a_fail_until_the_judge_has_spoken(tmp_path: 
     spoken_gates = gates_for(tmp_path, spoken)
     assert "judge FINAL CALL" in spoken_gates[0]["evidence"]
     assert spoken_gates[0]["verdict"] == "fail"
+
+
+def test_a_declared_subclass_is_kept_and_a_bare_class_is_not(tmp_path: Path) -> None:
+    from gaius.engine.services.ontology_buffer.forge import materialize, read_schema
+    from gaius.engine.services.ontology_buffer.ground import accepted, declarations
+    from gaius.engine.services.ontology_buffer.models import CANONICAL_ONTOLOGY
+
+    parent = PROSPECT.iri
+    child = "https://signals.zndx.org/sdg#CashFlowEtf"
+    bare = "https://signals.zndx.org/sdg#FloatingLabel"
+    sibling = "https://signals.zndx.org/sdg#MaterialEntity"
+    text = (
+        f"Class: <{child}>\n"
+        '  Annotations: rdfs:label "cash-flow etf"\n'
+        f"  SubClassOf: <{parent}>\n"
+        f"  DisjointWith: <{sibling}>\n"
+        f"Class: <{bare}>\n"
+        '  Annotations: rdfs:label "floating label"\n'
+        "Individual: <https://signals.zndx.org/sdg/aperture#farm>\n"
+        f"  Types: <{child}>\n"
+        "  Facts: <https://signals.zndx.org/sdg#effectiveDuring> "
+        "<https://signals.zndx.org/sdg/aperture#tr-farm>\n"
+        '  Annotations: rdfs:comment "Organic farmland funded as a cash-flow ETF is a cash-flow etf."\n'
+        "Individual: <https://signals.zndx.org/sdg/aperture#loose>\n"
+        f"  Types: <{bare}>\n"
+        "  Facts: <https://signals.zndx.org/sdg#effectiveDuring> "
+        "<https://signals.zndx.org/sdg/aperture#tr-loose>\n"
+        '  Annotations: rdfs:comment "A floating label is not a grounded type."\n'
+    )
+    labels = accepted(declarations(text), {parent, sibling})
+    assert labels[child] == "cash-flow etf"
+    assert bare not in labels
+    farm = RawEntry("farm", "prospects", "Organic farmland and a cash-flow ETF.", NOW, 0.0)
+    loose = RawEntry("loose", "prospects", "A floating label sits in the harvest.", NOW, 0.0)
+    forge = materialize(tmp_path, [farm, loose], [PROSPECT])
+    _judge(
+        forge / "rings" / "prospects" / "farm.md",
+        "0.82",
+        "held names",
+        "The farmland note changes which real asset the schema attends.",
+    )
+    (forge / "schema" / "schema.omn").write_text(text, encoding="utf-8")
+    instances, bad = read_schema(
+        forge, [PROSPECT], known={parent: "prospect", sibling: "material"},
+    )
+    assert [item.class_iri for item in instances] == [child]
+    assert [item.class_label for item in instances] == ["cash-flow etf"]
+    assert any(CANONICAL_ONTOLOGY in item.reason for item in bad)
+
+
+def test_local_extensions_stay_in_force_beside_the_canonical_ontology(tmp_path: Path) -> None:
+    from gaius.engine.services.ontology_buffer.ground import (
+        canonical_owl,
+        extension_iris,
+        extensions_dir,
+        live_labels,
+    )
+
+    assert canonical_owl().is_file()
+    assert canonical_owl().name == "sdg-ontology.owl"
+    local = extension_iris(extensions_dir())
+    assert local
+    assert local <= set(live_labels())
+    folder = tmp_path / "extensions"
+    folder.mkdir()
+    (folder / "open-pr.omn").write_text(
+        "Prefix: sdg: <https://signals.zndx.org/sdg#>\n"
+        'Class: sdg:OpenPullRequestRole\n'
+        '  Annotations: rdfs:label "open pull request role"\n',
+        encoding="utf-8",
+    )
+    assert "https://signals.zndx.org/sdg#OpenPullRequestRole" in extension_iris(folder)
+
+
+def test_an_unsatisfiable_extension_is_refused() -> None:
+    from gaius.engine.services.ontology_buffer.ground import ClassDecl
+    from gaius.engine.services.ontology_buffer.hermit import reason_extension
+
+    parent = "https://signals.zndx.org/sdg#P"
+    left = "https://signals.zndx.org/sdg#A"
+    right = "https://signals.zndx.org/sdg#B"
+    both = "https://signals.zndx.org/sdg#C"
+    decls = [
+        ClassDecl(parent, "p", (), ()),
+        ClassDecl(left, "a", (parent,), (right,)),
+        ClassDecl(right, "b", (parent,), (left,)),
+        ClassDecl(both, "c", (left, right), ()),
+    ]
+    item = Instance(
+        individual_iri="ex:c",
+        class_iri=both,
+        class_label="c",
+        narrative="A class cannot sit in two disjoint parents.",
+        relation_iri="https://signals.zndx.org/sdg#effectiveDuring",
+        object_iri="ex:tr",
+        valid_from=NOW,
+        valid_to=NOW,
+        source_slice_id="c",
+        buffer="prospects",
+        proof_count=1,
+        salience=0.4,
+    )
+    try:
+        reason_extension([item], decls)
+    except RuntimeError as exc:
+        text = str(exc).lower()
+        assert "noreasoner" in text or "inconsistent" in text or "unsatisfiable" in text
+    else:
+        raise AssertionError("HermiT accepted an unsatisfiable extension")

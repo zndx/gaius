@@ -100,7 +100,8 @@ async def observe_wave(
             _restore(prior)
             return await _fail(pool, root, buffer, slice_rows, [], [], str(exc), alert)
         admitted = list(register.schema.instances)
-        observations = _ready_observations(root)
+        labels = {item.class_label.casefold() for item in admitted}
+        observations = _ready_observations(root, labels)
         stalls = _stalls(root)
         if stalls or not admitted or not observations:
             _restore(prior)
@@ -129,10 +130,18 @@ def _restore(prior: list[tuple[RawEntry, bool, float]]) -> None:
         row.salience = salience
 
 
-def _ready_observations(root: Path) -> list[Path]:
-    from gaius.engine.services.ontology_buffer.forge import FORGE_REL, observation_files, observation_ready
+def _ready_observations(root: Path, labels: set[str]) -> list[Path]:
+    from gaius.engine.services.ontology_buffer.forge import FORGE_REL, _split, observation_files, observation_ready
 
-    return [path for path in observation_files(root / FORGE_REL) if observation_ready(path)]
+    ready: list[Path] = []
+    for path in observation_files(root / FORGE_REL):
+        if not observation_ready(path):
+            continue
+        header, _body = _split(path.read_text(encoding="utf-8"))
+        if header.get("type", "").strip().casefold() not in labels:
+            continue
+        ready.append(path)
+    return ready
 
 
 def _stalls(root: Path) -> list[str]:
@@ -252,7 +261,7 @@ def _entry(path: Path) -> dict[str, Any]:
         "title": first[:80] or header.get("id") or path.stem,
         "prose": body,
         "salience": salience,
-        "kind": "observation",
+        "kind": header.get("type", "").strip(),
     }
 
 

@@ -9,7 +9,7 @@ from typing import Any
 
 _PREV = re.compile(r"^prev:[ \t]*(.*)$", re.M)
 _NEXT = re.compile(r"^next:[ \t]*(.*)$", re.M)
-_NOTE = re.compile(r"^\d{6}(?:_\d+)?_observation\.md$")
+_NOTE = re.compile(r"^\d{6}(?:_\d+)?_observations_cycle\.md$")
 _FOOTER = "*This note is part of the knowledge base. Edit, link, or dismiss as you wish.*"
 
 
@@ -17,7 +17,7 @@ def latest_observation(root: Path) -> Path | None:
     """The newest harvest zettel. Cognition notes that merely end in _observation.md are not in this chain."""
     files = [
         path
-        for path in root.glob("scratch/*/*_observation.md")
+        for path in root.glob("scratch/*/*_observations_cycle.md")
         if _NOTE.match(path.name) and _PREV.search(path.read_text(encoding="utf-8"))
     ]
     files.sort()
@@ -39,10 +39,10 @@ def chain_zettel(
     items = _entries(entries)
     day = root / "scratch" / now.strftime("%Y-%m-%d")
     day.mkdir(parents=True, exist_ok=True)
-    path = day / f"{now.strftime('%H%M%S')}_observation.md"
+    path = day / f"{now.strftime('%H%M%S')}_observations_cycle.md"
     stem = 1
     while path.exists():
-        path = day / f"{now.strftime('%H%M%S')}_{stem}_observation.md"
+        path = day / f"{now.strftime('%H%M%S')}_{stem}_observations_cycle.md"
         stem += 1
     prev = latest_observation(root)
     prev_rel = prev.relative_to(root).as_posix() if prev is not None else ""
@@ -78,11 +78,13 @@ def _document(items: list[dict[str, Any]], prev_link: str, now: datetime) -> str
         f"prev: {prev_link}",
         "next:",
         "",
-        f"# Observations - {now.strftime('%H:%M:%S')}",
+        f"# Observations Cycle - {now.strftime('%H:%M:%S')}",
         "",
         "---",
         f"created: {now.isoformat()}",
         f"observations: {len(items)}",
+        "ontology: external/sdg-corpora/ontology/sdg-ontology.owl",
+        "extensions: external/sdg-corpora/ontology/extensions",
         "---",
         "",
     ]

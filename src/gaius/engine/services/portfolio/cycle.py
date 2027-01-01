@@ -296,7 +296,9 @@ def _schema_already_forged(root):
     if not omn.is_file():
         return []
     menu = _menu(forge) if (forge / "schema" / "MENU.md").is_file() else []
-    instances, _bad = read_schema(forge, menu)
+    from gaius.engine.services.ontology_buffer.ground import live_labels
+
+    instances, _bad = read_schema(forge, menu, known=live_labels())
     return schema_passages(Schema(instances=instances))
 
 

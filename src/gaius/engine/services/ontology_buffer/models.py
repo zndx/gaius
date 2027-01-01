@@ -9,6 +9,8 @@ from datetime import datetime
 SDG = "https://signals.zndx.org/sdg"
 EFFECTIVE_DURING = f"{SDG}#effectiveDuring"
 TEMPORAL_REGION = "http://purl.obolibrary.org/obo/BFO_0000038"
+CANONICAL_ONTOLOGY = "external/sdg-corpora/ontology/sdg-ontology.owl"
+LOCAL_EXTENSIONS = "external/sdg-corpora/ontology/extensions"
 
 GURU_REASONER = (
     "Attention schema was not verified.\n"

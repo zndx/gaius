@@ -13,6 +13,7 @@ import re
 from pathlib import Path
 
 from gaius.engine.services.ontology_buffer.models import (
+    CANONICAL_ONTOLOGY,
     EFFECTIVE_DURING,
     GURU_BADHARNESS,
     TEMPORAL_REGION,
@@ -40,10 +41,19 @@ When a sample needs context the harvest does not contain, search the knowledge
 base and write what you use into lanes/append or lanes/render. Put the KB path
 in the kb header.
 Forge schema/schema.omn. Each harvested individual uses an IRI of the form
-https://signals.zndx.org/sdg/aperture#<id>, a class from schema/MENU.md, the
-fact sdg:effectiveDuring pointing at a temporal region, and an rdfs:comment
-that keeps the harvested facts in sentences and uses the class label as ordinary words.
-Do not mint a class. Express your understanding of the raw buffers as
+https://signals.zndx.org/sdg/aperture#<id> and a class grounded in the
+canonical ontology external/sdg-corpora/ontology/sdg-ontology.owl
+(https://signals.zndx.org/sdg#). schema/MENU.md verbalizes classes you
+start from. Local modules under external/sdg-corpora/ontology/extensions/
+are in force while an upstream pull request is still open; a class there
+is a type you may use. When none of those fits, declare the new class in
+schema/schema.omn, in the SDG namespace, as a subclass of a class in the
+canonical ontology or in those local extensions, and state DisjointWith
+against the siblings it must not collapse into. A label with no such parent
+is not a type. HermiT must accept the extended schema. Give the individual
+the fact sdg:effectiveDuring pointing at a temporal region, and an
+rdfs:comment that keeps the harvested facts in sentences and uses the class
+label as ordinary words. Express your understanding of the raw buffers as
 observations and as schema/schema.omn.
 Read the rubric at {rubric} before you score anything. This scratchpad is one
 coherent slice of a single buffer, packed to the model context. Compose the
@@ -60,10 +70,13 @@ You may call search_settled_observations to pull related observations that have
 already settled, through Foundry. You do not have to. A hit may include prev and
 next. You may follow those links and you may ignore them. If you use a hit, fold
 its text into an observation.
+Write type: on each observation header as the class label you assigned.
 Leave the scratch note to the cycle. After HermiT accepts the schema, the
-observations you wrote are filed as one scratch zettel in the thoughts-cycle
-form: a prev and next link, then one numbered section per observation with its
-salience. The reason may mention schema/schema.omn and it may not.
+observations are filed as one note,
+scratch/<date>/<HHMMSS>_observations_cycle.md, in the thoughts-cycle form:
+a prev and next link, then one numbered section per observation. The section
+type is that class label, and the salience is the score you wrote. The reason
+may mention schema/schema.omn and it may not.
 When a judgment shows the rubric did not separate two stretches, revise the
 rubric in place. Its previous text is kept as an antecedent.
 
@@ -72,8 +85,11 @@ Scratchpad:
 """
 
 REPAIR_PROMPT = """HermiT rejected schema/schema.omn. The report is in HERMIT.md.
-Repair schema/schema.omn. Keep classes inside schema/MENU.md. Keep the harvested
-facts in the comments. Do not mint a class. Do not delete the salience rubric.
+Repair schema/schema.omn. Keep each class grounded in
+external/sdg-corpora/ontology/sdg-ontology.owl or in
+external/sdg-corpora/ontology/extensions/. A new class needs SubClassOf a
+class already in force and DisjointWith the siblings it must not collapse
+into. Keep the harvested facts in the comments. Do not delete the salience rubric.
 
 Scratchpad:
 {forge}
@@ -182,14 +198,23 @@ def read_lanes(forge: Path) -> list[Claim]:
     return found
 
 
-def read_schema(forge: Path, menu: list[ClassRef]) -> tuple[list[Instance], list[Quarantine]]:
+def read_schema(
+    forge: Path,
+    menu: list[ClassRef],
+    *,
+    known: dict[str, str] | None = None,
+) -> tuple[list[Instance], list[Quarantine]]:
     from datetime import datetime, timezone
+
+    from gaius.engine.services.ontology_buffer.ground import accepted, declarations
 
     path = forge / "schema" / "schema.omn"
     if not path.is_file():
         return [], [Quarantine("", "schema", "", "schema.omn is missing")]
     text = path.read_text(encoding="utf-8")
     allowed = {ref.iri: ref for ref in menu}
+    prior = dict(known or {})
+    declared = accepted(declarations(text), set(allowed) | set(prior))
     instances: list[Instance] = []
     bad: list[Quarantine] = []
     now = datetime.now(timezone.utc)
@@ -201,8 +226,15 @@ def read_schema(forge: Path, menu: list[ClassRef]) -> tuple[list[Instance], list
         source = iri.rsplit("#", 1)[-1]
         narrative = match.group("comment").replace('\\"', '"')
         ref = allowed.get(cls)
+        if ref is None and cls in declared:
+            ref = ClassRef(iri=cls, label=declared[cls])
+        elif ref is None and cls in prior:
+            ref = ClassRef(iri=cls, label=prior[cls])
         if ref is None:
-            bad.append(Quarantine(source, "schema", narrative, f"class is not on the menu: {cls}"))
+            bad.append(Quarantine(
+                source, "schema", narrative,
+                f"class is not grounded in {CANONICAL_ONTOLOGY}: {cls}",
+            ))
             continue
         if ref.label.casefold() not in narrative.casefold():
             bad.append(Quarantine(source, "schema", narrative, "the narrative does not use the class label"))
@@ -253,8 +285,10 @@ def observation_files(forge: Path) -> list[Path]:
 
 
 def observation_ready(path: Path) -> bool:
-    """A score counts only when its reason is in the observation prose."""
+    """A score counts only when its reason is in the prose and a type is named."""
     header, body = _split(path.read_text(encoding="utf-8"))
+    if not header.get("type", "").strip():
+        return False
     return _judgment(header, header.get("id") or path.stem, body) is not None
 
 
@@ -265,9 +299,11 @@ async def forge_session(forge: Path, session, reasoner) -> tuple[list[Instance],
     continue into a repair prompt. The repair prompt is only for a file
     HermiT actually rejected.
     """
-    from gaius.engine.services.ontology_buffer.hermit import reasoner_unavailable
+    from gaius.engine.services.ontology_buffer.ground import live_labels
+    from gaius.engine.services.ontology_buffer.hermit import hermit_reasoner, reasoner_unavailable
 
     menu = _menu(forge)
+    known = live_labels()
     rubric = _salience_dir(forge) / "RUBRIC.md"
     before = rubric.read_text(encoding="utf-8") if rubric.is_file() else ""
     quarantined: list[Quarantine] = []
@@ -278,12 +314,26 @@ async def forge_session(forge: Path, session, reasoner) -> tuple[list[Instance],
         (forge / "session_reply.txt").write_text("\n".join(replies), encoding="utf-8")
         if stall_markers(reply or ""):
             break
-        instances, bad = read_schema(forge, menu)
+        instances, bad = read_schema(forge, menu, known=known)
         quarantined = bad
         if not instances:
+            if any(CANONICAL_ONTOLOGY in item.reason for item in bad) and attempt == 1:
+                (forge / "HERMIT.md").write_text(
+                    "\n".join(item.reason for item in bad),
+                    encoding="utf-8",
+                )
+                continue
             break
         try:
-            reasoner(instances)
+            if reasoner is hermit_reasoner:
+                from gaius.engine.services.ontology_buffer.hermit import reason_extension
+                from gaius.engine.services.ontology_buffer.ground import declarations as class_declarations
+
+                omn = forge / "schema" / "schema.omn"
+                text = omn.read_text(encoding="utf-8") if omn.is_file() else ""
+                reason_extension(instances, class_declarations(text))
+            else:
+                reasoner(instances)
         except Exception as exc:
             if reasoner_unavailable(exc):
                 raise
