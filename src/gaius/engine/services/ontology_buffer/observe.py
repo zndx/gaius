@@ -77,18 +77,17 @@ async def observe_wave(
         return {"status": "busy", "buffer": buffer}
     root = _root(forge_root)
     async with _wave:
-        _status(buffer, "started", f"opening one {buffer} slice")
+        _status(buffer, "started", f"{buffer} is a resource the session can sample")
         rows = entries if entries is not None else await _load(pool, buffer)
         fresh = [row for row in rows if row.id not in _judged and not row.judged]
-        slice_rows = pack_slice(fresh, budget=budget)
-        if not slice_rows:
+        if not fresh:
             _status(buffer, "empty", f"no unjudged {buffer} rows", terminal=True)
             return {"status": "empty", "buffer": buffer}
-        tokens = sum(estimate_tokens(row.text) for row in slice_rows)
+        slice_rows = fresh
         _status(
             buffer,
-            "packed",
-            f"{len(slice_rows)} entries, {tokens} tokens, budget {budget}",
+            "ready",
+            f"{len(slice_rows)} unjudged entries listed. The prompt does not carry their text.",
         )
         if index is None:
             from gaius.engine.services.portfolio.cycle import _sdg_index

@@ -327,7 +327,7 @@ def test_a_reasoned_salience_is_what_the_schema_keeps(tmp_path) -> None:
     )
 
     entry = RawEntry("farm", "prospects", "Organic farmland and a cash-flow ETF.", NOW, 0.0)
-    forge = materialize(tmp_path, [entry], [PROSPECT])
+    forge = materialize(tmp_path, [entry], [PROSPECT], bodies=True)
     note = forge / "rings" / "prospects" / "farm.md"
     assert "unjudged" in note.read_text(encoding="utf-8")
     rubric = forge.parent / "salience" / "RUBRIC.md"
@@ -358,7 +358,7 @@ def test_a_reasoned_salience_is_what_the_schema_keeps(tmp_path) -> None:
     assert instances[0].salience == 0.82
     rubric.write_text(before + "\nA farmland note competes with held energy names.\n", encoding="utf-8")
     record_antecedent(forge, before)
-    again = materialize(tmp_path, [entry], [PROSPECT])
+    again = materialize(tmp_path, [entry], [PROSPECT], bodies=True)
     kept = (again.parent / "salience" / "RUBRIC.md").read_text(encoding="utf-8")
     assert "farmland note competes" in kept
     antecedents = list((again.parent / "salience" / "antecedents").glob("*.md"))
@@ -369,6 +369,14 @@ def test_a_reasoned_salience_is_what_the_schema_keeps(tmp_path) -> None:
 
 
 def _judge(path: Path, score: str, competes: str, reason: str) -> None:
+    if not path.is_file():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            f"---\nid: {path.stem}\nbuffer: prospects\nsalience: unjudged\n"
+            "at: 2026-12-31T00:00:00+00:00\n---\n"
+            "Organic farmland and a cash-flow ETF.\n",
+            encoding="utf-8",
+        )
     text = path.read_text(encoding="utf-8")
     header, body = text.split("\n---\n", 1)
     lines = [
@@ -437,6 +445,29 @@ def test_an_observation_zettel_chains_prev_and_next(tmp_path) -> None:
     )
     assert kudu_tuples([item], now=NOW)[0][-2] == prev2
     assert iceberg_rows([item], now=NOW)[0]["prev_path"] == prev2
+
+
+def test_the_buffer_index_is_a_map_and_not_the_bodies(tmp_path: Path) -> None:
+    from gaius.engine.services.ontology_buffer.forge import materialize
+
+    entry = RawEntry("farm", "prospects", "Organic farmland and a cash-flow ETF.", NOW, 0.0)
+    forge = materialize(tmp_path, [entry], [PROSPECT])
+    index = (forge / "rings" / "prospects" / "INDEX.md").read_text(encoding="utf-8")
+    assert "farm" in index
+    assert "Organic farmland" in index
+    assert not (forge / "rings" / "prospects" / "farm.md").exists()
+    assert (forge / "slice" / "IDS").read_text(encoding="utf-8").strip() == ""
+
+
+def test_a_sample_is_the_ids_the_caller_names() -> None:
+    from gaius.ir.buffer_read import MAX_SAMPLE, sample_live_buffer
+
+    async def _run():
+        return await sample_live_buffer(None, "prospects", ["not-a-uuid"])
+
+    refused = asyncio.run(_run())
+    assert "uuid" in refused["error"]
+    assert MAX_SAMPLE == 4
 
 
 def test_a_slice_is_one_buffer_and_stops_at_the_budget() -> None:
@@ -508,6 +539,9 @@ def test_a_reason_may_omit_the_schema() -> None:
     assert "external/sdg-corpora/ontology/sdg-ontology.owl" in FORGE_PROMPT
     assert "ontology/extensions/" in FORGE_PROMPT
     assert "_observations_cycle.md" in FORGE_PROMPT
+    assert "list_buffer" in FORGE_PROMPT
+    assert "sample_buffer" in FORGE_PROMPT
+    assert "packed to the model context" not in FORGE_PROMPT
 
 
 def test_forge_activity_is_an_otel_span_while_the_session_runs(tmp_path) -> None:
@@ -588,6 +622,10 @@ def _observation(path: Path, ident: str, reason: str, prose: str, type_label: st
         f"at: 2026-12-31T00:00:00+00:00\nreason: {reason}\n---\n{prose}\n{reason}\n",
         encoding="utf-8",
     )
+    if ident == "observation":
+        ids = path.parents[2] / "slice" / "IDS"
+        if ids.is_file() and not ids.read_text(encoding="utf-8").strip():
+            ids.write_text("farm\n", encoding="utf-8")
 
 
 def _farm_entry() -> RawEntry:
@@ -957,7 +995,7 @@ def test_a_declared_subclass_is_kept_and_a_bare_class_is_not(tmp_path: Path) -> 
     assert bare not in labels
     farm = RawEntry("farm", "prospects", "Organic farmland and a cash-flow ETF.", NOW, 0.0)
     loose = RawEntry("loose", "prospects", "A floating label sits in the harvest.", NOW, 0.0)
-    forge = materialize(tmp_path, [farm, loose], [PROSPECT])
+    forge = materialize(tmp_path, [farm, loose], [PROSPECT], bodies=True)
     _judge(
         forge / "rings" / "prospects" / "farm.md",
         "0.82",

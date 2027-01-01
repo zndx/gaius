@@ -424,6 +424,50 @@ def create_server() -> "FastMCP":
         }, indent=2)
 
     @server.tool()
+    async def list_buffer(buffer: str, limit: int = 40, offset: int = 0) -> str:
+        """List live buffer entries as a map: id, size, and a first line.
+
+        The body is not included. Use sample_buffer for the rows you choose.
+        buffer is ambient, prospects, or publishing.
+        """
+        import asyncpg
+
+        from .core.config import get_database_url
+        from gaius.ir.buffer_read import list_live_buffer
+
+        try:
+            conn = await asyncpg.connect(get_database_url())
+        except Exception as exc:
+            return json.dumps({"error": f"buffer read failed: {exc}", "results": []})
+        try:
+            payload = await list_live_buffer(conn, buffer, limit, offset)
+        finally:
+            await conn.close()
+        return json.dumps(payload, indent=2, default=str)
+
+    @server.tool()
+    async def sample_buffer(buffer: str, ids: list[str]) -> str:
+        """Read the bodies of the buffer ids you name.
+
+        At most four ids. The rest of the buffer stays put. Call again
+        for another sample. buffer is ambient, prospects, or publishing.
+        """
+        import asyncpg
+
+        from .core.config import get_database_url
+        from gaius.ir.buffer_read import sample_live_buffer
+
+        try:
+            conn = await asyncpg.connect(get_database_url())
+        except Exception as exc:
+            return json.dumps({"error": f"buffer read failed: {exc}", "results": []})
+        try:
+            payload = await sample_live_buffer(conn, buffer, ids)
+        finally:
+            await conn.close()
+        return json.dumps(payload, indent=2)
+
+    @server.tool()
     async def search_buffer(query: str, limit: int = 3) -> str:
         """Read live prospects buffer rows whose text contains the query.
 

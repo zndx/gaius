@@ -36,7 +36,12 @@ _BLOCK = re.compile(
 
 FORGE_PROMPT = """You are the ontological blacksmith for this scratchpad.
 The directory below is the only tree you edit for this task.
-Read rings/ambient, rings/prospects, and rings/publishing, and both lanes.
+The harvest buffer is a resource, not a prompt. It stays in memory. Do not
+expect its rows in this message. List it with list_buffer and pull the rows
+you choose with sample_buffer. Read one row with read_buffer. Sample the way
+you would open files in a repository: a map first, then the bodies you
+actually need. rings/<buffer>/INDEX.md is that map (id, size, first line)
+when it is present. It is not the corpus.
 When a sample needs context the harvest does not contain, search the knowledge
 base and write what you use into lanes/append or lanes/render. Put the KB path
 in the kb header.
@@ -55,9 +60,8 @@ the fact sdg:effectiveDuring pointing at a temporal region, and an
 rdfs:comment that keeps the harvested facts in sentences and uses the class
 label as ordinary words. Express your understanding of the raw buffers as
 observations and as schema/schema.omn.
-Read the rubric at {rubric} before you score anything. This scratchpad is one
-coherent slice of a single buffer, packed to the model context. Compose the
-observations this slice warrants under lanes/append/. Name the file
+Read the rubric at {rubric} before you score anything. Compose the
+observations your samples warrant under lanes/append/. Name the file
 observation.md when one observation carries the slice, and add
 observation-<id>.md for each further observation the slice warrants.
 Each observation's prose carries the harvested facts and the salience reason
@@ -124,6 +128,7 @@ def materialize(
     menu: list[ClassRef],
     *,
     lanes: dict[str, list[Claim]] | None = None,
+    bodies: bool = False,
 ) -> Path:
     forge = root / FORGE_REL
     for name in ("ambient", "prospects", "publishing"):
@@ -131,16 +136,19 @@ def materialize(
     _reset(forge / "lanes" / "append")
     _reset(forge / "lanes" / "render")
     (forge / "schema").mkdir(parents=True, exist_ok=True)
-    for entry in entries:
-        _write_note(
-            forge / "rings" / entry.buffer / f"{_safe(entry.id)}.md",
-            entry.id,
-            entry.buffer,
-            f"{entry.salience:.2f}" if entry.judged else "unjudged",
-            entry.at.isoformat(),
-            "",
-            entry.text,
-        )
+    if bodies:
+        for entry in entries:
+            _write_note(
+                forge / "rings" / entry.buffer / f"{_safe(entry.id)}.md",
+                entry.id,
+                entry.buffer,
+                f"{entry.salience:.2f}" if entry.judged else "unjudged",
+                entry.at.isoformat(),
+                "",
+                entry.text,
+            )
+    else:
+        _write_index(forge, entries)
     for lane, claims in (lanes or {}).items():
         for claim in claims:
             _write_note(
@@ -158,7 +166,8 @@ def materialize(
     _ensure_salience(forge)
     ids = forge / "slice"
     ids.mkdir(parents=True, exist_ok=True)
-    (ids / "IDS").write_text("\n".join(entry.id for entry in entries) + "\n", encoding="utf-8")
+    listed = entries if bodies else []
+    (ids / "IDS").write_text("\n".join(entry.id for entry in listed) + "\n", encoding="utf-8")
     omn = forge / "schema" / "schema.omn"
     if not omn.exists():
         omn.write_text(
@@ -548,6 +557,21 @@ def _reset(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
     for child in path.glob("*.md"):
         child.unlink()
+
+
+def _write_index(forge: Path, entries: list[RawEntry]) -> None:
+    """A map of the buffer. Bodies stay in memory until the session asks."""
+    by_buffer: dict[str, list[RawEntry]] = {}
+    for entry in entries:
+        by_buffer.setdefault(entry.buffer, []).append(entry)
+    for name, rows in by_buffer.items():
+        folder = forge / "rings" / name
+        folder.mkdir(parents=True, exist_ok=True)
+        lines = ["# Buffer index", "", "id | chars | head", ""]
+        for entry in rows:
+            head = " ".join(entry.text.split())[:120]
+            lines.append(f"{entry.id} | {len(entry.text)} | {head}")
+        (folder / "INDEX.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def _safe(value: str) -> str:
