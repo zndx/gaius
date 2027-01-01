@@ -83,13 +83,18 @@ def opening_additions(forge: Path) -> str:
 
 
 def judge_snapshot(root: Path) -> str:
-    """What Overwatch reads. The activity log is not shortened."""
+    """A map of the activity log. The log itself is a tool, not this string."""
+    from gaius.engine.services.ontology_buffer.trace import load_events
+
     trace = activity_trace(root)
     if not trace:
         return ""
+    events = load_events(root)
     return (
-        "COMPLETE FORGE ACTIVITY TRACE. This is the full prime-agent session, "
-        f"untruncated, {len(trace)} characters.\n\n{trace}"
+        "The prime-agent activity log is a resource, not this prompt. "
+        f"It is {len(trace)} characters and {len(events)} events. "
+        "Use trace_outline, trace_search, and trace_read on the forge-trace connection. "
+        "trace_read returns one whole event. Do not expect the log in this message."
     )
 
 

@@ -459,15 +459,22 @@ def test_a_thought_on_the_stream_is_not_shortened() -> None:
     assert len(event["text"]) == 9000
 
 
-def test_overwatch_receives_the_whole_activity_log(tmp_path: Path) -> None:
+def test_overwatch_pages_the_activity_log_instead_of_receiving_it(tmp_path: Path) -> None:
     from gaius.engine.services.ontology_buffer.alert import judge_snapshot
+    from gaius.engine.services.ontology_buffer.trace import outline, read
 
     forge = tmp_path / "current" / "aperture" / "forge"
     forge.mkdir(parents=True)
-    (forge / "activity.md").write_text("trace-" + ("q" * 9000), encoding="utf-8")
+    (forge / "activity.md").write_text(
+        "2027-01-01T00:00:00+00:00 thought: " + ("q" * 9000) + "\n",
+        encoding="utf-8",
+    )
     snapshot = judge_snapshot(tmp_path)
-    assert "untruncated, 9006 characters" in snapshot
-    assert snapshot.endswith("q" * 9000)
+    assert "resource" in snapshot
+    assert "q" * 100 not in snapshot
+    head = outline(tmp_path, limit=5)["results"][0]
+    assert len(head["head"]) <= 160
+    assert len(read(tmp_path, 0)["text"]) == 9000
 
 
 def test_the_next_opening_starts_with_the_latest_framing(tmp_path: Path) -> None:
@@ -958,8 +965,10 @@ def test_a_consolidation_failure_asks_for_a_session_repair() -> None:
         [],
         [],
     )
-    assert "COMPLETE ACTIVITY TRACE" in prompt
-    assert prompt.index("COMPLETE ACTIVITY TRACE") < prompt.index("FAILURE:")
+    assert "trace_outline" in prompt
+    assert "forge-trace" in prompt
+    assert "COMPLETE ACTIVITY TRACE" not in prompt
+    assert prompt.index("TRACE RESOURCE") < prompt.index("FAILURE:")
     assert "blind" in prompt
     assert "propose_session_repair" in prompt
     assert "Scheduler/complete" in prompt
@@ -971,7 +980,7 @@ def test_a_consolidation_failure_asks_for_a_session_repair() -> None:
         None,
         [],
     )
-    assert "COMPLETE ACTIVITY TRACE" in bare
+    assert "trace_read" in bare
     assert "framing" in bare
     verdict = OverwatchJudge._parse_verdict(
         '{"in_contract": false, "diagnosis": "The session never expressed the buffers.", '

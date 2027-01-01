@@ -147,14 +147,20 @@ class OverwatchJudge:
         try:
             from gaius.acp import ACPConfig, GaiusACPClient
 
-            async with GaiusACPClient(
-                ACPConfig(
-                    agent=JUDGE_AGENT,
-                    auto_approve_terminal=False,  # judge reads, never mutates
-                    auto_approve_fs=False,
-                    include_gaius_mcp=False,
-                )
-            ) as client:
+            config_kwargs: dict[str, Any] = {
+                "agent": JUDGE_AGENT,
+                "auto_approve_terminal": False,  # judge reads, never mutates
+                "auto_approve_fs": False,
+                "include_gaius_mcp": False,
+            }
+            if trigger == "buffer_consolidation":
+                from gaius.engine.services.ontology_buffer.ground import repo_root
+                from gaius.engine.services.ontology_buffer.trace import trace_mcp_config
+
+                root = str(repo_root())
+                config_kwargs["working_directory"] = root
+                config_kwargs["mcp_config"] = trace_mcp_config(root)
+            async with GaiusACPClient(ACPConfig(**config_kwargs)) as client:
                 response = await client.prompt(message=prompt)
         except Exception as e:  # noqa: BLE001 — recorded, never masked
             logger.warning(f"#OW.00000002.JUDGEERR judge consultation failed: {e}")
@@ -508,16 +514,18 @@ CATALOG:
 This consult is not an incident ticket. It is how a local prime-agent
 workflow gets a better opening next time.
 
-Read the COMPLETE activity trace. It is untruncated. Find the stretches
-where prime-agent searched, grepped, or read source and tests to discover
-something the opening prompt should have stated. That is the blind
-exploration. The highest-leverage repair is a change to that opening, so
-the next session does not repeat it.
+The activity log is a resource on the forge-trace connection. It is not in
+this message. Use trace_outline for the map, trace_search for a phrase, and
+trace_read for one whole event. Find the stretches where prime-agent
+searched, grepped, or read source and tests to discover something the
+opening prompt should have stated. That is the blind exploration. The
+highest-leverage repair is a change to that opening, so the next session
+does not repeat it.
 
 CURRENT OPENING (the forge prompt prime-agent received):
 {FORGE_PROMPT}
 
-COMPLETE ACTIVITY TRACE:
+TRACE RESOURCE:
 {snapshot_markdown}
 
 FAILURE:
