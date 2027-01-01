@@ -447,6 +447,29 @@ def test_an_observation_zettel_chains_prev_and_next(tmp_path) -> None:
     assert iceberg_rows([item], now=NOW)[0]["prev_path"] == prev2
 
 
+def test_a_thought_on_the_stream_is_not_shortened() -> None:
+    from gaius.engine.services.ontology_buffer.stream import publish, subscribe, unsubscribe
+
+    queue = subscribe()
+    try:
+        publish(kind="reasoning", text="z" * 9000, phase="thought")
+        event = queue.get_nowait()
+    finally:
+        unsubscribe(queue)
+    assert len(event["text"]) == 9000
+
+
+def test_overwatch_receives_the_whole_activity_log(tmp_path: Path) -> None:
+    from gaius.engine.services.ontology_buffer.alert import judge_snapshot
+
+    forge = tmp_path / "current" / "aperture" / "forge"
+    forge.mkdir(parents=True)
+    (forge / "activity.md").write_text("trace-" + ("q" * 9000), encoding="utf-8")
+    snapshot = judge_snapshot(tmp_path)
+    assert "untruncated, 9006 characters" in snapshot
+    assert snapshot.endswith("q" * 9000)
+
+
 def test_the_buffer_index_is_a_map_and_not_the_bodies(tmp_path: Path) -> None:
     from gaius.engine.services.ontology_buffer.forge import materialize
 

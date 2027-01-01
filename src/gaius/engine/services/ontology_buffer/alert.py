@@ -33,6 +33,25 @@ def wave_path(root: Path) -> Path:
     return root / WAVE_REL
 
 
+def activity_trace(root: Path) -> str:
+    """The forge activity log, whole. This is the prime-agent session trace."""
+    path = root / "current" / "aperture" / "forge" / "activity.md"
+    if not path.is_file():
+        return ""
+    return path.read_text(encoding="utf-8")
+
+
+def judge_snapshot(root: Path) -> str:
+    """What Overwatch reads. The activity log is not shortened."""
+    trace = activity_trace(root)
+    if not trace:
+        return ""
+    return (
+        "COMPLETE FORGE ACTIVITY TRACE. This is the full prime-agent session, "
+        f"untruncated, {len(trace)} characters.\n\n{trace}"
+    )
+
+
 def write_wave(root: Path, record: dict[str, Any]) -> None:
     path = wave_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -146,8 +165,8 @@ async def alert_failed_wave(pool: Any, root: Path, record: dict[str, Any]) -> di
         trigger=TRIGGER,
         scope=SCOPE,
         detail=str(record.get("detail") or OBJECTIVE_TEXT),
-        evidence=record,
-        snapshot_markdown=str(record.get("detail") or OBJECTIVE_TEXT),
+        evidence={k: v for k, v in record.items() if k != "detail"},
+        snapshot_markdown=judge_snapshot(root) or str(record.get("detail") or OBJECTIVE_TEXT),
         ledger_report=[],
         consult=True,
         source=SOURCE_HARVEST,

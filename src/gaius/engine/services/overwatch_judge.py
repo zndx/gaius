@@ -519,6 +519,8 @@ provided by devenv; do not recommend skipping them. Do not recommend
 Scheduler/complete, an identical re-prompt, or a slice under the full
 context budget. recommended_action propose_session_repair names that
 refinement. Subscription grok does not forge the buffer.
+SYSTEM SNAPSHOT is the complete forge activity trace of that session.
+It is not an excerpt. Read it before you name the repair.
 
 """
         return f"""You are the Gaius Overwatch judge — an INDEPENDENT reviewer running

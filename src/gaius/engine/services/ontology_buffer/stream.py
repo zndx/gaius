@@ -40,7 +40,7 @@ def publish(
         "kind": kind,
         "buffer": buffer,
         "phase": phase,
-        "text": (text or "")[:8192],
+        "text": text or "",
         "admitted": admitted,
         "observations": observations,
         "guru": guru,
