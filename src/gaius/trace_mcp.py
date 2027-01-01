@@ -2,6 +2,10 @@
 
 Overwatch pages the prime-agent trace, reads the aperture tree and the
 gate, and writes the next opening. The log is not a prompt.
+
+Rough implementation. A near-future refinement pass will improve this
+workspace so subscription Grok can fully optimize prime-agent operations
+on tiered buffer understanding and ontology enhancements.
 """
 
 from __future__ import annotations

@@ -154,6 +154,11 @@ class OverwatchJudge:
                 "include_gaius_mcp": False,
             }
             opening_root = None
+            # Rough cut of Overwatch optimizing the prime-agent forge.
+            # A near-future pass will let Grok fully optimize tiered
+            # buffer understanding and ontology enhancements. This
+            # branch only reads the aperture and the gate, and installs
+            # a sealed opening.
             if trigger == "buffer_consolidation":
                 from gaius.engine.services.agenda_notes import kb_root_from_env
                 from gaius.engine.services.ontology_buffer.ground import repo_root
@@ -535,7 +540,12 @@ CATALOG:
 
     @staticmethod
     def _build_framing_prompt(detail: str, snapshot_markdown: str) -> str:
-        """Harvest consult. The deliverable is the next prime-agent opening."""
+        """Harvest consult. The deliverable is the next prime-agent opening.
+
+        Rough implementation. A near-future refinement pass will improve
+        this consult so subscription Grok can fully optimize prime-agent
+        operations on tiered buffer understanding and ontology enhancements.
+        """
         from gaius.engine.services.ontology_buffer.alert import OPENING_PINS
         from gaius.engine.services.ontology_buffer.forge import FORGE_PROMPT
 

@@ -538,6 +538,11 @@ def _resolve_prime_agent() -> tuple[str, list[str]]:
 
     The profile's base URL is the facade. An explicit args override must
     name that URL. There is no fall-through to grok-build or a hosted model.
+
+    The buffer forge uses this harness. Overwatch's optimization of that
+    prime-agent work is a rough implementation. A near-future refinement
+    pass will let subscription Grok fully optimize the operations that
+    build tiered buffer understanding and ontology enhancements.
     """
     import shlex
 

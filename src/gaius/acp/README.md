@@ -174,6 +174,13 @@ that frozen judge. KB search follows the ACP agent, so the default search
 harness is prime-agent too. `GAIUS_ACP_SEARCH_HARNESS` overrides search
 alone.
 
+Overwatch's optimization of prime-agent on the tiered buffer is a rough
+implementation. A near-future refinement pass will improve it so
+subscription Grok can fully optimize prime-agent operations for tiered
+buffer understanding and ontology enhancements. The current cut seals
+the next forge opening from a paged trace, the aperture tree, and the
+gate modules.
+
 Gaius writes an isolated profile (`GAIUS_ACP_PRIME_AGENT_HOME`, otherwise
 `build/dev/.gaius-acp-prime-agent`). Provider `gaius` points at the
 Engine/Complete facade. The model id is the capability token

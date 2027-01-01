@@ -4,6 +4,11 @@ prime-agent and grok-build may forge. mistral-vibe may forge only when
 its spawn arguments name the local facade. The session cwd stays the
 Gaius repo so the MCP server starts. The forge directory is the tree
 the prompt tells the session to edit.
+
+Rough implementation. A near-future refinement pass will improve it so
+subscription Grok can fully optimize these prime-agent operations:
+tiered buffer understanding and ontology enhancements. This cut only
+installs a sealed opening for the next session.
 """
 
 from __future__ import annotations
@@ -307,6 +312,11 @@ async def forge_session(forge: Path, session, reasoner) -> tuple[list[Instance],
     A stall, an empty schema, or a missing Java/HermiT install does not
     continue into a repair prompt. The repair prompt is only for a file
     HermiT actually rejected.
+
+    Rough implementation. The opening this session receives is the first
+    cut of Overwatch optimizing prime-agent. A near-future refinement
+    pass will extend that to tiered buffer understanding and ontology
+    enhancements, not only the opening text.
     """
     from gaius.engine.services.ontology_buffer.ground import live_labels
     from gaius.engine.services.ontology_buffer.hermit import hermit_reasoner, reasoner_unavailable

@@ -2,6 +2,10 @@
 
 The activity log, the aperture tree, and the gate modules are read a page
 at a time. The consult writes a draft opening and nothing else.
+
+Rough implementation. A near-future refinement pass will widen this
+workspace so subscription Grok can fully optimize prime-agent operations
+on tiered buffer understanding and ontology enhancements.
 """
 
 from __future__ import annotations

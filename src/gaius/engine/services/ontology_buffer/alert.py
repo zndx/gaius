@@ -2,6 +2,11 @@
 
 The judge is grok. It writes the next prime-agent opening and does not edit
 the forge scratchpad. A missing judge is recorded and the cycle stays failed.
+
+Rough implementation. A near-future refinement pass will improve it so
+subscription Grok can fully optimize prime-agent operations on tiered
+buffer understanding and ontology enhancements. This cut seals one
+opening and leaves the scratchpad alone.
 """
 
 from __future__ import annotations
