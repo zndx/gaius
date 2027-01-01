@@ -14,7 +14,7 @@ def test_a_prompt_lands_agent_thought_and_tool_spans(monkeypatch) -> None:
 
     sys.path.insert(0, "/home/rch/local/src/wxs/signals/src")
     from signals.ops import prime_trace
-    from signals.ops.prime_trace import decode_request
+    from signals.ops.prime_trace import read_parquet
 
     sink: list[dict] = []
     prime_trace._test_sink = sink
@@ -40,24 +40,24 @@ def test_a_prompt_lands_agent_thought_and_tool_spans(monkeypatch) -> None:
         status="completed",
     ))
     uri = trace.finish("one observation", "OK")
-    assert uri.endswith("/trace.otlp.pb")
+    assert uri.endswith("/trace.parquet")
     assert len(sink) == 1
     row = sink[0]["row"]
     assert row["session_id"] == "sess-forge"
     assert row["surface"] == "forge"
     assert row["span_count"] == 3
-    request = decode_request(sink[0]["payload"])
-    spans = request.resource_spans[0].scope_spans[0].spans
+    stored = read_parquet(sink[0]["payload"])
+    spans = stored["resource_spans"][0]["scope_spans"][0]["spans"]
     kinds = []
     for span in spans:
-        attrs = {item.key: item.value.string_value for item in span.attributes}
+        attrs = {item["key"]: item["value"]["string_value"] for item in span["attributes"]}
         kinds.append(attrs["openinference.span.kind"])
         assert attrs["session.id"] == "sess-forge"
     assert kinds == ["AGENT", "CHAIN", "TOOL"]
-    tool = {item.key: item.value.string_value for item in spans[2].attributes}
+    tool = {item["key"]: item["value"]["string_value"] for item in spans[2]["attributes"]}
     assert tool["tool.name"] == "list_buffer"
     assert "farm" in tool["output.value"]
-    assert spans[1].parent_span_id == spans[0].span_id
+    assert spans[1]["parent_span_id"] == spans[0]["span_id"]
     prime_trace._test_sink = None
 
 

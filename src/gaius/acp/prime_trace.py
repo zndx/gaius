@@ -1,9 +1,8 @@
 """Record one prime-agent prompt as a Phoenix OpenInference trajectory.
 
-The finished prompt is an OTLP ``ExportTraceServiceRequest``. That protobuf
-is posted to the collector and landed in the Signals warehouse. A warehouse
-miss raises. The collector is the live copy; the warehouse object is the
-record Foundry reads later.
+The finished prompt is an OTLP ``ExportTraceServiceRequest``. The protobuf
+is posted to the collector. The warehouse object is that same message as
+Parquet, which is the record Foundry can read. A warehouse miss raises.
 """
 
 from __future__ import annotations
@@ -228,7 +227,7 @@ class PrimeSessionTrace:
         return uri
 
     def _emit(self, spans: list[dict[str, Any]]) -> None:
-        """Post the same protobuf the warehouse stored. A collector miss is logged."""
+        """Post the protobuf Phoenix ingests. The warehouse copy is Parquet."""
         from signals.ops.prime_trace import encode_request
 
         endpoint = (os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT") or "http://localhost:4337").rstrip("/")
