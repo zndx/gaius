@@ -519,10 +519,16 @@ def activity_callback(forge: Path):
 
 
 def _fill(template: str, forge: Path) -> str:
-    return (
+    from gaius.engine.services.ontology_buffer.alert import opening_additions
+
+    text = (
         template.replace("{forge}", str(forge))
         .replace("{rubric}", str(_salience_dir(forge) / "RUBRIC.md"))
     )
+    prior = opening_additions(forge)
+    if prior and template is FORGE_PROMPT:
+        return prior + "\n\n" + text
+    return text
 
 
 def apply_judgments(entries: list[RawEntry], forge: Path) -> None:

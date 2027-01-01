@@ -470,6 +470,22 @@ def test_overwatch_receives_the_whole_activity_log(tmp_path: Path) -> None:
     assert snapshot.endswith("q" * 9000)
 
 
+def test_the_next_opening_starts_with_the_latest_framing(tmp_path: Path) -> None:
+    from gaius.engine.services.ontology_buffer.alert import record_framing
+    from gaius.engine.services.ontology_buffer.forge import FORGE_PROMPT, _fill
+
+    record_framing(tmp_path, {
+        "blind": ["grepped the tree for effectiveDuring"],
+        "add": ["The post-session gate reasons the extension alone. Do not import the canonical ontology into the reasoner world."],
+        "drop": ["Hunt for a HermiT jar before you write."],
+    })
+    forge = tmp_path / "current" / "aperture" / "forge"
+    forge.mkdir(parents=True)
+    opening = _fill(FORGE_PROMPT, forge)
+    assert opening.startswith("Prior Overwatch framing")
+    assert "reasons the extension alone" in opening.split("\n\n", 1)[0]
+
+
 def test_the_buffer_index_is_a_map_and_not_the_bodies(tmp_path: Path) -> None:
     from gaius.engine.services.ontology_buffer.forge import materialize
 
@@ -942,10 +958,10 @@ def test_a_consolidation_failure_asks_for_a_session_repair() -> None:
         [],
         [],
     )
+    assert "COMPLETE ACTIVITY TRACE" in prompt
+    assert prompt.index("COMPLETE ACTIVITY TRACE") < prompt.index("FAILURE:")
+    assert "blind" in prompt
     assert "propose_session_repair" in prompt
-    assert "prime-agent" in prompt
-    assert "raw content buffers" in prompt
-    assert "HermiT" in prompt
     assert "Scheduler/complete" in prompt
     bare = OverwatchJudge._build_prompt(
         "buffer_consolidation",
@@ -955,13 +971,30 @@ def test_a_consolidation_failure_asks_for_a_session_repair() -> None:
         None,
         [],
     )
-    assert "no calibrated observers" in bare
+    assert "COMPLETE ACTIVITY TRACE" in bare
+    assert "framing" in bare
     verdict = OverwatchJudge._parse_verdict(
         '{"in_contract": false, "diagnosis": "The session never expressed the buffers.", '
         '"recommended_action": "propose_session_repair", "confidence": 0.8}'
     )
     assert verdict is not None
     assert verdict["recommended_action"] == "propose_session_repair"
+    framed = OverwatchJudge._parse_verdict(
+        '{"in_contract": false, "diagnosis": "The opening left the tools unnamed.", '
+        '"recommended_action": "propose_session_repair", "confidence": 0.9, '
+        '"framing": {"blind": ["hunted list_buffer as a Python global"], '
+        '"add": ["list_buffer and sample_buffer are already MCP tools on the gaius connection."], '
+        '"drop": ["Read the canonical ontology file before you sample."]}}'
+    )
+    assert framed is not None
+    assert framed["framing"]["add"][0].startswith("list_buffer")
+    bare_framing = OverwatchJudge._parse_verdict(
+        '{"in_contract": false, "diagnosis": "reasoner only", '
+        '"recommended_action": "propose_session_repair", "confidence": 0.4, '
+        '"framing": {"blind": [], "add": [], "drop": []}}'
+    )
+    assert bare_framing is not None
+    assert "framing" not in bare_framing
 
 
 def test_a_failed_wave_record_stays_a_fail_until_the_judge_has_spoken(tmp_path: Path) -> None:

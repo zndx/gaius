@@ -41,6 +41,47 @@ def activity_trace(root: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def record_framing(root: Path, framing: dict[str, Any]) -> Path:
+    """Keep the latest opening-prompt delta where the next forge session starts."""
+    from datetime import datetime, timezone
+
+    folder = root / "current" / "aperture" / "framing"
+    folder.mkdir(parents=True, exist_ok=True)
+    lines = ["# Overwatch framing", ""]
+    for heading in ("blind", "add", "drop"):
+        lines.append(f"## {heading.title()}")
+        for item in framing.get(heading) or []:
+            lines.append(f"- {item}")
+        lines.append("")
+    body = "\n".join(lines)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    (folder / f"{stamp}.md").write_text(body, encoding="utf-8")
+    latest = folder / "latest.md"
+    latest.write_text(body, encoding="utf-8")
+    return latest
+
+
+def opening_additions(forge: Path) -> str:
+    """Sentences Overwatch said to put at the top of the next prime-agent opening."""
+    path = forge.parent / "framing" / "latest.md"
+    if not path.is_file():
+        return ""
+    additions: list[str] = []
+    in_add = False
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.startswith("## "):
+            in_add = line.strip() == "## Add"
+            continue
+        if in_add and line.startswith("- "):
+            additions.append(line[2:].strip())
+    if not additions:
+        return ""
+    block = "Prior Overwatch framing, already decided:\n" + "\n".join(
+        f"- {item}" for item in additions
+    )
+    return block[:1500]
+
+
 def judge_snapshot(root: Path) -> str:
     """What Overwatch reads. The activity log is not shortened."""
     trace = activity_trace(root)
@@ -173,8 +214,13 @@ async def alert_failed_wave(pool: Any, root: Path, record: dict[str, Any]) -> di
     )
     record = dict(record)
     record["judge_status"] = consulted.get("judge_status")
-    if consulted.get("judge_verdict"):
-        record["judge_action"] = consulted["judge_verdict"].get("recommended_action")
+    verdict = consulted.get("judge_verdict") or {}
+    if verdict:
+        record["judge_action"] = verdict.get("recommended_action")
+        framing = verdict.get("framing")
+        if isinstance(framing, dict):
+            record_framing(root, framing)
+            record["framing"] = framing
     write_wave(root, record)
     recorded = await ObjectiveService(pool)._record(
         OBJECTIVES[OBJECTIVE_NAME], gates_for(root, record)

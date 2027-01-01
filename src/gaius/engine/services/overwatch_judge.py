@@ -172,6 +172,17 @@ class OverwatchJudge:
                 "reason": "no parseable verdict JSON",
                 "raw_tail": (response or "")[-400:],
             }
+        if trigger == "buffer_consolidation" and not verdict.get("framing"):
+            logger.warning(
+                "#OW.00000002.JUDGEERR harvest verdict named no framing "
+                "intervention; reply tail: %r",
+                (response or "")[-400:],
+            )
+            return {
+                "status": "judge_error",
+                "reason": "harvest verdict had no framing intervention",
+                "raw_tail": (response or "")[-400:],
+            }
 
         await self._record_forecast(trigger, scope, verdict)
         return {"status": "verdict", "verdict": verdict}
@@ -489,6 +500,45 @@ CATALOG:
             logger.debug("rubric judge forecast record skipped", exc_info=True)
 
     @staticmethod
+    def _build_framing_prompt(detail: str, snapshot_markdown: str) -> str:
+        """Harvest consult. The trace comes first. The deliverable is the next opening."""
+        from gaius.engine.services.ontology_buffer.forge import FORGE_PROMPT
+
+        return f"""You are the Gaius Overwatch judge on subscription Grok.
+This consult is not an incident ticket. It is how a local prime-agent
+workflow gets a better opening next time.
+
+Read the COMPLETE activity trace. It is untruncated. Find the stretches
+where prime-agent searched, grepped, or read source and tests to discover
+something the opening prompt should have stated. That is the blind
+exploration. The highest-leverage repair is a change to that opening, so
+the next session does not repeat it.
+
+CURRENT OPENING (the forge prompt prime-agent received):
+{FORGE_PROMPT}
+
+COMPLETE ACTIVITY TRACE:
+{snapshot_markdown}
+
+FAILURE:
+{detail}
+
+Name the framing intervention from the trace:
+- blind: what the session spent time discovering, each item citing a phrase from the trace
+- add: sentences to put at the top of the next forge prompt
+- drop: sentences in the current opening that sent it looking
+
+A diagnosis that only names the reasoner, with an empty framing, is not a verdict.
+Do not recommend Scheduler/complete, an identical re-prompt, or a smaller slice.
+Java and HermiT are provided by devenv. Do not recommend skipping them.
+Subscription grok does not forge the buffer. recommended_action is propose_session_repair.
+
+Your FINAL message is exactly one JSON object and nothing after it:
+{{"in_contract": false, "diagnosis": "one paragraph",
+ "recommended_action": "propose_session_repair", "confidence": 0.0-1.0,
+ "framing": {{"blind": ["..."], "add": ["..."], "drop": ["..."]}}}}"""
+
+    @staticmethod
     def _build_prompt(
         trigger: str,
         scope: str,
@@ -508,21 +558,8 @@ CATALOG:
             f"- {e.get('event_type')} t{e.get('tier')} {e.get('created_at')}"
             for e in healing_context[:15]
         ) or "- (none)"
-        consolidation = ""
         if trigger == "buffer_consolidation":
-            consolidation = """
-OBJECTIVE: refine the prime-agent session construction so each harvest
-cycle expresses the raw content buffers as observations (as many as the
-session warrants) and a schema HermiT accepts. A failed cycle means that
-construction and/or this objective need refinement. Java and HermiT are
-provided by devenv; do not recommend skipping them. Do not recommend
-Scheduler/complete, an identical re-prompt, or a slice under the full
-context budget. recommended_action propose_session_repair names that
-refinement. Subscription grok does not forge the buffer.
-SYSTEM SNAPSHOT is the complete forge activity trace of that session.
-It is not an excerpt. Read it before you name the repair.
-
-"""
+            return OverwatchJudge._build_framing_prompt(detail, snapshot_markdown)
         return f"""You are the Gaius Overwatch judge — an INDEPENDENT reviewer running
 on Grok, deliberately outside the local model stack, consulted because
 the Nautilus detector fired a trigger that deterministic verification
@@ -530,7 +567,6 @@ could not settle.
 
 TRIGGER: {trigger} (scope: {scope})
 DETAIL: {detail}
-{consolidation}
 
 PROBE CALIBRATION (Brier-scored efficacy ledger — a poorly-scored
 observer's verdicts deserve salt; do not treat any single probe as
@@ -582,6 +618,11 @@ Respond with EXACTLY one JSON object and nothing else:
             # merge discipline: unknown keys never execute.
             verdict["recommended_action"] = "report"
             verdict["unknown_action_dropped"] = action
+        framing = _framing_of(verdict.get("framing"))
+        if framing is not None:
+            verdict["framing"] = framing
+        else:
+            verdict.pop("framing", None)
         try:
             verdict["confidence"] = max(0.0, min(1.0, float(verdict["confidence"])))
         except (TypeError, ValueError):
@@ -622,6 +663,33 @@ Respond with EXACTLY one JSON object and nothing else:
             )
         except Exception:  # noqa: BLE001 — ledger is fail-open
             logger.debug("judge forecast record skipped", exc_info=True)
+
+
+def _framing_lines(value: Any) -> list[str]:
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        return []
+    lines: list[str] = []
+    for item in value:
+        text = " ".join(str(item).split())
+        if text:
+            lines.append(text[:500])
+    return lines[:8]
+
+
+def _framing_of(value: Any) -> dict[str, list[str]] | None:
+    """The opening-prompt delta. Empty lists are not an intervention."""
+    if not isinstance(value, dict):
+        return None
+    framing = {
+        "blind": _framing_lines(value.get("blind")),
+        "add": _framing_lines(value.get("add")),
+        "drop": _framing_lines(value.get("drop")),
+    }
+    if not any(framing.values()):
+        return None
+    return framing
 
 
 _JUDGE: OverwatchJudge | None = None
