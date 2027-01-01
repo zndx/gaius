@@ -749,6 +749,7 @@ class ACPConfig:
     auto_approve_terminal: bool = True  # Allow gh CLI for issue management
     fs_read_roots: list[str] | None = None  # Extra read paths when auto_approve_fs is false
     fs_write_roots: list[str] | None = None  # Extra write paths when auto_approve_fs is false
+    trace_surface: str = "acp"  # forge, kb, or acp; names the warehouse trajectory
     mcp_config: dict[str, Any] | None = None  # Additional MCP servers
     include_gaius_mcp: bool = True  # Include Gaius MCP server in session
     github_repo: str = "zndx/gaius-acp"  # GitHub repo for issue tracking
@@ -827,6 +828,7 @@ class GaiusACPClient:
         self._last_activity: datetime | None = None
         self._context_manager = None
         self._gaius_client = None  # Reference to inner client for response extraction
+        self._prime_trace = None  # Open prime-agent trajectory, if a prompt is running
 
         # Metrics
         self._prompts_sent = 0
@@ -992,28 +994,35 @@ class GaiusACPClient:
                             text = update.content.text
                             if text:
                                 logger.info("ACP thought: %s", text[:240].replace("\n", " "))
+                                self._parent._note_prime("thought", text)
                                 if callback:
                                     await callback("thought", text)
 
                     # Handle tool call start
                     elif isinstance(update, ToolCallStart):
+                        from gaius.acp.prime_trace import tool_line
+
                         tool_name = getattr(update, 'title', 'unknown')
                         logger.info("ACP tool: %s", tool_name)
+                        self._parent._note_prime("tool", update)
                         if callback:
-                            await callback("tool_start", f"[TOOL] {tool_name}")
+                            await callback("tool_start", tool_line(update) or f"[TOOL] {tool_name}")
 
                     # Handle tool call progress
                     elif isinstance(update, ToolCallProgress):
+                        self._parent._note_prime("tool", update)
                         progress = getattr(update, 'message', '')
                         if progress and callback:
                             await callback("tool_progress", progress)
 
                     # Handle tool call update (result)
                     elif isinstance(update, ToolCallUpdate):
-                        # Tool results can be large, just note completion
+                        from gaius.acp.prime_trace import tool_line
+
                         logger.info("ACP tool complete")
+                        self._parent._note_prime("tool", update)
                         if callback:
-                            await callback("tool_update", "Tool complete")
+                            await callback("tool_update", tool_line(update) or "Tool complete")
 
                 def get_response(self) -> str:
                     """Get accumulated response and clear buffer."""
@@ -1194,6 +1203,7 @@ class GaiusACPClient:
 
             start_time = datetime.now()
             self._prompts_sent += 1
+            self._begin_prime_trace(full_prompt)
 
             # Send prompt - no timeout by default, let the ACP agent run to completion
             # Response text comes via session_update callbacks, not the return value
@@ -1215,6 +1225,7 @@ class GaiusACPClient:
 
             # Extract text from accumulated session updates
             response_text = self._gaius_client.get_response() if self._gaius_client else ""
+            self._finish_prime_trace(response_text, "OK")
 
             # Update metrics
             latency_ms = int((datetime.now() - start_time).total_seconds() * 1000)
@@ -1226,15 +1237,58 @@ class GaiusACPClient:
             return response_text
 
         except asyncio.TimeoutError:
+            self._finish_prime_trace("", "ERROR", "prompt timed out", required=False)
             raise ACPConnectionError(
                 f"Prompt timed out after {effective_timeout}s.\n"
                 f"Guru Meditation: #ACP.00000004.PROMPTTIMEOUT"
             )
         except Exception as e:
+            self._finish_prime_trace("", "ERROR", str(e), required=False)
             raise ACPConnectionError(
                 f"Prompt failed: {e}\n"
                 f"Guru Meditation: #ACP.00000005.PROMPTFAIL"
             )
+
+    def _begin_prime_trace(self, prompt: str) -> None:
+        if (self.config.agent or "").strip() != "prime-agent":
+            return
+        from gaius.acp.prime_trace import PrimeSessionTrace
+
+        trace = PrimeSessionTrace(self._session_id or "", self.config.trace_surface)
+        trace.begin(prompt)
+        self._prime_trace = trace
+
+    def _note_prime(self, kind: str, payload: Any) -> None:
+        trace = self._prime_trace
+        if trace is None:
+            return
+        try:
+            if kind == "thought":
+                trace.thought(str(payload))
+            else:
+                trace.tool(payload)
+        except Exception:
+            logger.exception("prime-agent trajectory span was not recorded")
+
+    def _finish_prime_trace(
+        self,
+        output: str,
+        status: str,
+        message: str = "",
+        *,
+        required: bool = True,
+    ) -> None:
+        trace = self._prime_trace
+        self._prime_trace = None
+        if trace is None:
+            return
+        try:
+            uri = trace.finish(output, status, message)
+            logger.info("prime-agent trajectory landed %s", uri)
+        except Exception:
+            if required:
+                raise
+            logger.exception("prime-agent trajectory was not landed after a failed prompt")
 
     def _extract_text(self, response) -> str:
         """Extract text content from ACP response.

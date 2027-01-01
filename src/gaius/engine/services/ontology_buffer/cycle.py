@@ -114,6 +114,7 @@ async def _open_session(forge):
         agent=key,
         working_directory=str(repo),
         github_repo="",
+        trace_surface="forge",
         stream_callback=activity_callback(forge),
     ))
     try:

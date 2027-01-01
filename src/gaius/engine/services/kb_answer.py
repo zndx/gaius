@@ -249,6 +249,7 @@ async def _default_ask(prompt: str) -> str:
         agent=search_harness_key(),
         include_gaius_mcp=True,
         prompt_timeout=None,
+        trace_surface="kb",
     )
     async with GaiusACPClient(config) as client:
         return await client.prompt(prompt)
