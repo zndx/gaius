@@ -37,6 +37,12 @@ GURU_NOCONSOLIDATE = (
     "of the raw content buffers.\n"
     "  Overwatch on subscription grok is alerted with that objective."
 )
+GURU_BADOPENING = (
+    "The Overwatch opening cannot be given to prime-agent.\n"
+    "  Guru: #OB.00000009.BADOPENING\n"
+    "  The next forge prompt is the opening Overwatch sealed. "
+    "It is missing a required sentence, or the file no longer matches its seal."
+)
 
 
 @dataclass

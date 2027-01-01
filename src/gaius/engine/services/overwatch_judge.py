@@ -149,17 +149,29 @@ class OverwatchJudge:
 
             config_kwargs: dict[str, Any] = {
                 "agent": JUDGE_AGENT,
-                "auto_approve_terminal": False,  # judge reads, never mutates
+                "auto_approve_terminal": False,
                 "auto_approve_fs": False,
                 "include_gaius_mcp": False,
             }
+            opening_root = None
             if trigger == "buffer_consolidation":
+                from gaius.engine.services.agenda_notes import kb_root_from_env
                 from gaius.engine.services.ontology_buffer.ground import repo_root
-                from gaius.engine.services.ontology_buffer.trace import trace_mcp_config
+                from gaius.engine.services.ontology_buffer.trace import (
+                    read_roots,
+                    trace_mcp_config,
+                )
 
-                root = str(repo_root())
-                config_kwargs["working_directory"] = root
-                config_kwargs["mcp_config"] = trace_mcp_config(root)
+                repo = repo_root()
+                opening_root = kb_root_from_env()
+                config_kwargs["working_directory"] = str(repo)
+                config_kwargs["mcp_config"] = trace_mcp_config(str(repo))
+                config_kwargs["fs_read_roots"] = [
+                    str(path) for path in read_roots(repo, opening_root)
+                ]
+                config_kwargs["fs_write_roots"] = [
+                    str(opening_root / "current" / "aperture" / "framing")
+                ]
             async with GaiusACPClient(ACPConfig(**config_kwargs)) as client:
                 response = await client.prompt(message=prompt)
         except Exception as e:  # noqa: BLE001 — recorded, never masked
@@ -178,17 +190,33 @@ class OverwatchJudge:
                 "reason": "no parseable verdict JSON",
                 "raw_tail": (response or "")[-400:],
             }
-        if trigger == "buffer_consolidation" and not verdict.get("framing"):
-            logger.warning(
-                "#OW.00000002.JUDGEERR harvest verdict named no framing "
-                "intervention; reply tail: %r",
-                (response or "")[-400:],
-            )
-            return {
-                "status": "judge_error",
-                "reason": "harvest verdict had no framing intervention",
-                "raw_tail": (response or "")[-400:],
-            }
+        if trigger == "buffer_consolidation":
+            stamp = str(verdict.get("opening_stamp") or "").strip()
+            if not verdict.get("framing") or not stamp or opening_root is None:
+                logger.warning(
+                    "#OW.00000002.JUDGEERR harvest verdict named no framing "
+                    "intervention; reply tail: %r",
+                    (response or "")[-400:],
+                )
+                return {
+                    "status": "judge_error",
+                    "reason": "harvest verdict had no framing intervention",
+                    "raw_tail": (response or "")[-400:],
+                }
+            try:
+                from gaius.engine.services.ontology_buffer.alert import accept_opening
+
+                accept_opening(opening_root, stamp)
+            except Exception as exc:  # noqa: BLE001 — recorded, never installed
+                logger.warning(
+                    "#OW.00000002.JUDGEERR harvest opening was not installed: %s",
+                    exc,
+                )
+                return {
+                    "status": "judge_error",
+                    "reason": str(exc)[:500],
+                    "raw_tail": (response or "")[-400:],
+                }
 
         await self._record_forecast(trigger, scope, verdict)
         return {"status": "verdict", "verdict": verdict}
@@ -507,22 +535,28 @@ CATALOG:
 
     @staticmethod
     def _build_framing_prompt(detail: str, snapshot_markdown: str) -> str:
-        """Harvest consult. The trace comes first. The deliverable is the next opening."""
+        """Harvest consult. The deliverable is the next prime-agent opening."""
+        from gaius.engine.services.ontology_buffer.alert import OPENING_PINS
         from gaius.engine.services.ontology_buffer.forge import FORGE_PROMPT
 
+        pins = "\n".join(f"- {pin}" for pin in OPENING_PINS)
         return f"""You are the Gaius Overwatch judge on subscription Grok.
-This consult is not an incident ticket. It is how a local prime-agent
-workflow gets a better opening next time.
+This consult is not an incident ticket. It writes the opening the next
+prime-agent forge session receives. That opening replaces the code prompt.
+It is not a list of sentences pasted above the old prompt.
 
-The activity log is a resource on the forge-trace connection. It is not in
-this message. Use trace_outline for the map, trace_search for a phrase, and
-trace_read for one whole event. Find the stretches where prime-agent
-searched, grepped, or read source and tests to discover something the
-opening prompt should have stated. That is the blind exploration. The
-highest-leverage repair is a change to that opening, so the next session
-does not repeat it.
+Workspace, all on the forge-trace connection:
+- trace_outline, trace_search, and trace_read page the activity log. trace_search takes an offset. trace_read returns one whole event.
+- aperture_list and aperture_read page current/aperture: the wave, the schema, the observations, the rubric. aperture_read refuses forge/activity.md.
+- gate_read pages one ontology_buffer module (forge.py, hermit.py, zettel.py, cycle.py, verify.py, alert.py, ground.py, models.py, observe.py).
+- opening_read returns this code prompt and any opening already installed.
+- opening_write stores your complete next opening and returns a stamp.
 
-CURRENT OPENING (the forge prompt prime-agent received):
+You may also read those trees as files: current/aperture, src/gaius/engine/services/ontology_buffer, external/sdg-corpora/ontology, and tests/engine/test_ontology_buffer.py. The only directory you may write is current/aperture/framing. A file placed there is not the next prompt. opening_write seals the draft, and this verdict installs it by naming the stamp.
+
+Find the stretches where prime-agent searched, grepped, or read source and tests to discover something the opening should have stated. Read the gate and the surfaced files so the new opening states those facts. That is the blind exploration.
+
+CURRENT OPENING (the code prompt, before a sealed replacement):
 {FORGE_PROMPT}
 
 TRACE RESOURCE:
@@ -531,19 +565,26 @@ TRACE RESOURCE:
 FAILURE:
 {detail}
 
-Name the framing intervention from the trace:
-- blind: what the session spent time discovering, each item citing a phrase from the trace
-- add: sentences to put at the top of the next forge prompt
-- drop: sentences in the current opening that sent it looking
+Write the complete next opening with opening_write. Keep the placeholders {{forge}} and {{rubric}} as those exact tokens. The opening must contain each of these strings exactly:
+{pins}
 
-A diagnosis that only names the reasoner, with an empty framing, is not a verdict.
-Do not recommend Scheduler/complete, an identical re-prompt, or a smaller slice.
+The opening must not contain the text Scheduler/complete.
+Do not edit the forge scratchpad, the schema, or the ontology.
+
+Then name the intervention:
+- blind: what the session spent time discovering, each item citing a phrase from the trace
+- add: what the new opening states that the current one did not
+- drop: sentences in the current opening that the new opening does not keep
+
+A diagnosis that only names the reasoner, with an empty framing or no opening_write stamp, is not a verdict.
+Do not recommend an identical re-prompt or a smaller slice.
 Java and HermiT are provided by devenv. Do not recommend skipping them.
 Subscription grok does not forge the buffer. recommended_action is propose_session_repair.
 
 Your FINAL message is exactly one JSON object and nothing after it:
 {{"in_contract": false, "diagnosis": "one paragraph",
  "recommended_action": "propose_session_repair", "confidence": 0.0-1.0,
+ "opening_stamp": "<stamp from opening_write>",
  "framing": {{"blind": ["..."], "add": ["..."], "drop": ["..."]}}}}"""
 
     @staticmethod
@@ -631,6 +672,11 @@ Respond with EXACTLY one JSON object and nothing else:
             verdict["framing"] = framing
         else:
             verdict.pop("framing", None)
+        stamp = verdict.get("opening_stamp")
+        if isinstance(stamp, str) and stamp.strip():
+            verdict["opening_stamp"] = stamp.strip()
+        else:
+            verdict.pop("opening_stamp", None)
         try:
             verdict["confidence"] = max(0.0, min(1.0, float(verdict["confidence"])))
         except (TypeError, ValueError):

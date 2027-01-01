@@ -715,6 +715,8 @@ class ACPConfig:
         prompt_timeout: Seconds to wait for prompt response
         auto_approve_fs: Auto-approve filesystem operations
         auto_approve_terminal: Auto-approve terminal operations
+        fs_read_roots: When auto_approve_fs is false, reads under these paths are still allowed
+        fs_write_roots: When auto_approve_fs is false, writes under these paths are still allowed
         mcp_config: MCP server configuration for the agent to use
         include_gaius_mcp: Automatically include Gaius MCP server
         github_repo: GitHub repository for issue tracking (MUST be in allowlist)
@@ -740,6 +742,8 @@ class ACPConfig:
     prompt_timeout: float | None = None  # None = no timeout, let the agent run to completion
     auto_approve_fs: bool = True  # Trust the agent with KB files
     auto_approve_terminal: bool = True  # Allow gh CLI for issue management
+    fs_read_roots: list[str] | None = None  # Extra read paths when auto_approve_fs is false
+    fs_write_roots: list[str] | None = None  # Extra write paths when auto_approve_fs is false
     mcp_config: dict[str, Any] | None = None  # Additional MCP servers
     include_gaius_mcp: bool = True  # Include Gaius MCP server in session
     github_repo: str = "zndx/gaius-acp"  # GitHub repo for issue tracking
@@ -759,6 +763,27 @@ class ACPConfig:
             self.agent_args = []
         if not self.agent_env:
             self.agent_env = acp_agent_environ(self.agent)
+
+
+def path_within(path: str, roots: list[str] | None) -> bool:
+    """True when path resolves to a root or to a file inside one.
+
+    Symlinks are resolved, so a link inside a root that points outside is refused.
+    """
+    if not path or not roots:
+        return False
+    try:
+        resolved = Path(path).expanduser().resolve()
+    except OSError:
+        return False
+    for root in roots:
+        try:
+            base = Path(root).expanduser().resolve()
+        except OSError:
+            continue
+        if resolved == base or base in resolved.parents:
+            return True
+    return False
 
 
 class GaiusACPClient:
@@ -883,7 +908,10 @@ class GaiusACPClient:
 
                 async def read_text_file(self, path: str, session_id: str, **kwargs) -> str | None:
                     """Handle filesystem read permission request."""
-                    if self._parent.config.auto_approve_fs:
+                    allowed = self._parent.config.auto_approve_fs or path_within(
+                        path, self._parent.config.fs_read_roots
+                    )
+                    if allowed:
                         logger.debug(f"Auto-approved read: {path}")
                         try:
                             return Path(path).read_text()
@@ -895,7 +923,10 @@ class GaiusACPClient:
 
                 async def write_text_file(self, path: str, content: str, session_id: str, **kwargs) -> bool:
                     """Handle filesystem write permission request."""
-                    if self._parent.config.auto_approve_fs:
+                    allowed = self._parent.config.auto_approve_fs or path_within(
+                        path, self._parent.config.fs_write_roots
+                    )
+                    if allowed:
                         logger.debug(f"Auto-approved write: {path}")
                         try:
                             Path(path).parent.mkdir(parents=True, exist_ok=True)

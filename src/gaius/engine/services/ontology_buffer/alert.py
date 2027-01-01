@@ -1,16 +1,21 @@
 """Tell subscription Overwatch when a harvest cycle does not consolidate.
 
-The judge is grok. It does not forge the buffer. A missing judge is recorded
-and the cycle stays failed.
+The judge is grok. It writes the next prime-agent opening and does not edit
+the forge scratchpad. A missing judge is recorded and the cycle stays failed.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from gaius.engine.services.ontology_buffer.models import GURU_NOCONSOLIDATE
+from gaius.engine.services.ontology_buffer.models import (
+    GURU_BADOPENING,
+    GURU_NOCONSOLIDATE,
+)
 
 OBJECTIVE_NAME = "buffer_consolidation"
 TRIGGER = "buffer_consolidation"
@@ -61,6 +66,119 @@ def record_framing(root: Path, framing: dict[str, Any]) -> Path:
     return latest
 
 
+# Sentences the next prime opening has to keep. Overwatch may rewrite
+# everything around them. The product substitutes {forge} and {rubric}.
+OPENING_PINS = (
+    "{forge}",
+    "{rubric}",
+    "list_buffer",
+    "sample_buffer",
+    "read_buffer",
+    "Do not load sdg-ontology.owl into the reasoner world, and do not Import <https://signals.zndx.org/sdg>.",
+    "Java and HermiT are provided by devenv.",
+    "sdg:effectiveDuring",
+)
+OPENING_FORBIDDEN = ("Scheduler/complete",)
+OPENING_MIN = 400
+OPENING_MAX = 24000
+
+
+def opening_problems(text: str) -> list[str]:
+    """Why this text cannot be the next prime-agent opening."""
+    body = text or ""
+    problems: list[str] = []
+    if len(body.strip()) < OPENING_MIN:
+        problems.append(f"opening is shorter than {OPENING_MIN} characters")
+    if len(body) > OPENING_MAX:
+        problems.append(f"opening is longer than {OPENING_MAX} characters")
+    for pin in OPENING_PINS:
+        if pin not in body:
+            problems.append(f"missing required text: {pin}")
+    for banned in OPENING_FORBIDDEN:
+        if banned in body:
+            problems.append(f"forbidden text: {banned}")
+    return problems
+
+
+def _framing_dir(root: Path) -> Path:
+    return root / "current" / "aperture" / "framing"
+
+
+def _seal(stamp: str, text: str) -> str:
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return f"{stamp} {digest}\n"
+
+
+def store_opening_draft(root: Path, text: str) -> dict[str, Any]:
+    """Seal a candidate opening. It is not the live prompt until accepted."""
+    problems = opening_problems(text)
+    if problems:
+        return {"error": " | ".join(problems), "stamp": ""}
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    body = text if text.endswith("\n") else text + "\n"
+    folder = _framing_dir(root)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "opening.draft.md").write_text(body, encoding="utf-8")
+    (folder / "opening.draft.stamp").write_text(_seal(stamp, body), encoding="utf-8")
+    return {
+        "stamp": stamp,
+        "chars": len(body),
+        "path": "current/aperture/framing/opening.draft.md",
+    }
+
+
+def accept_opening(root: Path, stamp: str) -> Path:
+    """Install the draft whose stamp the verdict named."""
+    folder = _framing_dir(root)
+    draft = folder / "opening.draft.md"
+    mark = folder / "opening.draft.stamp"
+    if not draft.is_file() or not mark.is_file():
+        raise RuntimeError(
+            f"{GURU_BADOPENING}\n  opening_write did not install a draft"
+        )
+    sealed = mark.read_text(encoding="utf-8").strip().split()
+    wanted = stamp.strip()
+    if len(sealed) != 2 or sealed[0] != wanted:
+        raise RuntimeError(
+            f"{GURU_BADOPENING}\n  opening stamp does not match the draft"
+        )
+    body = draft.read_text(encoding="utf-8")
+    digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    if sealed[1] != digest:
+        raise RuntimeError(
+            f"{GURU_BADOPENING}\n  draft was edited after opening_write"
+        )
+    problems = opening_problems(body)
+    if problems:
+        raise RuntimeError(f"{GURU_BADOPENING}\n  " + "\n  ".join(problems))
+    live = folder / "opening.md"
+    live.write_text(body, encoding="utf-8")
+    (folder / "opening.stamp").write_text(_seal(wanted, body), encoding="utf-8")
+    return live
+
+
+def applied_opening(forge: Path) -> str | None:
+    """The sealed opening, when one is installed and still matches its seal."""
+    folder = forge.parent / "framing"
+    live = folder / "opening.md"
+    mark = folder / "opening.stamp"
+    if not live.is_file() or not mark.is_file():
+        return None
+    sealed = mark.read_text(encoding="utf-8").strip().split()
+    body = live.read_text(encoding="utf-8")
+    if len(sealed) != 2:
+        raise RuntimeError(f"{GURU_BADOPENING}\n  opening seal is unreadable")
+    digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    if sealed[1] != digest:
+        raise RuntimeError(
+            f"{GURU_BADOPENING}\n  the installed opening does not match its seal"
+        )
+    problems = opening_problems(body)
+    if problems:
+        raise RuntimeError(f"{GURU_BADOPENING}\n  " + "\n  ".join(problems))
+    return body
+
+
 def opening_additions(forge: Path) -> str:
     """Sentences Overwatch said to put at the top of the next prime-agent opening."""
     path = forge.parent / "framing" / "latest.md"
@@ -93,8 +211,11 @@ def judge_snapshot(root: Path) -> str:
     return (
         "The prime-agent activity log is a resource, not this prompt. "
         f"It is {len(trace)} characters and {len(events)} events. "
-        "Use trace_outline, trace_search, and trace_read on the forge-trace connection. "
-        "trace_read returns one whole event. Do not expect the log in this message."
+        "Page it with trace_outline, trace_search, and trace_read on the forge-trace connection. "
+        "Read the aperture tree with aperture_list and aperture_read. "
+        "Read a gate module with gate_read. Read the served opening with opening_read. "
+        "Write the next opening with opening_write. "
+        "Do not expect the log or the gate source in this message."
     )
 
 
@@ -226,6 +347,8 @@ async def alert_failed_wave(pool: Any, root: Path, record: dict[str, Any]) -> di
         if isinstance(framing, dict):
             record_framing(root, framing)
             record["framing"] = framing
+        if verdict.get("opening_stamp"):
+            record["opening_stamp"] = verdict["opening_stamp"]
     write_wave(root, record)
     recorded = await ObjectiveService(pool)._record(
         OBJECTIVES[OBJECTIVE_NAME], gates_for(root, record)

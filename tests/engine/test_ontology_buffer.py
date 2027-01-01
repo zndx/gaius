@@ -493,6 +493,147 @@ def test_the_next_opening_starts_with_the_latest_framing(tmp_path: Path) -> None
     assert "reasons the extension alone" in opening.split("\n\n", 1)[0]
 
 
+def _candidate_opening() -> str:
+    body = "\n".join((
+        "You are the ontological blacksmith for this scratchpad.",
+        "list_buffer, sample_buffer, and read_buffer are MCP tools on the gaius connection.",
+        "Do not load sdg-ontology.owl into the reasoner world, and do not Import <https://signals.zndx.org/sdg>.",
+        "Java and HermiT are provided by devenv.",
+        "Give the individual the fact sdg:effectiveDuring pointing at a temporal region.",
+        "THE SEALED OPENING states the gate world before any search.",
+        "Read the rubric at {rubric} before you score anything.",
+        "Scratchpad:",
+        "{forge}",
+    ))
+    pad = "Keep the harvested facts in the observation. "
+    while len(body) < 400:
+        body += pad
+    return body
+
+
+def test_a_sealed_opening_replaces_the_code_prompt(tmp_path: Path) -> None:
+    from gaius.engine.services.ontology_buffer.alert import (
+        accept_opening,
+        store_opening_draft,
+    )
+    from gaius.engine.services.ontology_buffer.forge import FORGE_PROMPT, _fill
+    from gaius.engine.services.ontology_buffer.trace import opening_view
+
+    stored = store_opening_draft(tmp_path, _candidate_opening())
+    forge = tmp_path / "current" / "aperture" / "forge"
+    forge.mkdir(parents=True)
+    before = _fill(FORGE_PROMPT, forge)
+    assert "THE SEALED OPENING" not in before
+    assert before.startswith("You are the ontological blacksmith for this scratchpad.")
+    accept_opening(tmp_path, stored["stamp"])
+    opening = _fill(FORGE_PROMPT, forge)
+    assert "THE SEALED OPENING" in opening
+    assert str(forge) in opening
+    assert "{forge}" not in opening
+    assert "List it with list_buffer and pull the rows" not in opening
+    viewed = opening_view(tmp_path)
+    assert viewed["applied"] is True
+    assert "THE SEALED OPENING" in viewed["applied_opening"]
+
+
+def test_a_broken_opening_seal_stops_the_forge(tmp_path: Path) -> None:
+    from gaius.engine.services.ontology_buffer.alert import (
+        accept_opening,
+        store_opening_draft,
+    )
+    from gaius.engine.services.ontology_buffer.forge import FORGE_PROMPT, _fill
+
+    stored = store_opening_draft(tmp_path, _candidate_opening())
+    accept_opening(tmp_path, stored["stamp"])
+    live = tmp_path / "current" / "aperture" / "framing" / "opening.md"
+    live.write_text(live.read_text(encoding="utf-8") + "\nedited\n", encoding="utf-8")
+    forge = tmp_path / "current" / "aperture" / "forge"
+    with pytest.raises(RuntimeError, match="BADOPENING"):
+        _fill(FORGE_PROMPT, forge)
+
+
+def test_opening_write_refuses_a_prompt_that_drops_a_pin(tmp_path: Path) -> None:
+    from gaius.engine.services.ontology_buffer.alert import store_opening_draft
+
+    refused = store_opening_draft(tmp_path, "x" * 500)
+    assert refused["stamp"] == ""
+    assert "list_buffer" in refused["error"]
+    assert not (tmp_path / "current" / "aperture" / "framing" / "opening.draft.md").exists()
+    banned = store_opening_draft(
+        tmp_path, _candidate_opening() + "\nUse Scheduler/complete.\n"
+    )
+    assert banned["stamp"] == ""
+    assert "Scheduler/complete" in banned["error"]
+
+
+def test_aperture_reads_stay_in_the_tree_and_off_the_activity_log(tmp_path: Path) -> None:
+    from gaius.engine.services.ontology_buffer.trace import aperture_list, aperture_read
+
+    forge = tmp_path / "current" / "aperture" / "forge"
+    (forge / "schema").mkdir(parents=True)
+    (forge / "activity.md").write_text(
+        "2027-01-01T00:00:00+00:00 thought: secret trace\n",
+        encoding="utf-8",
+    )
+    (forge / "schema" / "schema.omn").write_text("Class: ShiftHandoffBriefing\n", encoding="utf-8")
+    listed = aperture_list(tmp_path)
+    activity = next(row for row in listed["results"] if row["path"] == "forge/activity.md")
+    assert activity["page"] == "trace_read"
+    refused = aperture_read(tmp_path, "forge/activity.md")
+    assert refused["text"] == ""
+    assert "trace_read" in refused["error"]
+    escaped = aperture_read(tmp_path, "../wave.json")
+    assert escaped["text"] == ""
+    page = aperture_read(tmp_path, "forge/schema/schema.omn")
+    assert "ShiftHandoffBriefing" in page["text"]
+
+
+def test_gate_read_pages_one_allowlisted_module() -> None:
+    from gaius.engine.services.ontology_buffer.trace import gate_read
+
+    page = gate_read("hermit.py", limit=40)
+    assert "HermiT" in page["text"]
+    assert page["lines"] > 40
+    assert page["truncated"] is True
+    refused = gate_read("../models.py")
+    assert refused["text"] == ""
+
+
+def test_trace_search_pages_with_an_offset(tmp_path: Path) -> None:
+    from gaius.engine.services.ontology_buffer.trace import search
+
+    forge = tmp_path / "current" / "aperture" / "forge"
+    forge.mkdir(parents=True)
+    (forge / "activity.md").write_text(
+        "2027-01-01T00:00:01+00:00 thought: needle one\n"
+        "2027-01-01T00:00:02+00:00 thought: needle two\n"
+        "2027-01-01T00:00:03+00:00 thought: other\n",
+        encoding="utf-8",
+    )
+    first = search(tmp_path, "needle", limit=1, offset=0)
+    second = search(tmp_path, "needle", limit=1, offset=1)
+    assert first["results"][0]["n"] == 0
+    assert second["results"][0]["n"] == 1
+
+
+def test_overwatch_file_access_stays_inside_its_roots(tmp_path: Path) -> None:
+    from gaius.acp.client import path_within
+
+    root = tmp_path / "aperture"
+    inside = root / "forge" / "schema" / "schema.omn"
+    inside.parent.mkdir(parents=True)
+    inside.write_text("Class: Example\n", encoding="utf-8")
+    outside = tmp_path / "secret"
+    outside.write_text("no\n", encoding="utf-8")
+    link = root / "escape"
+    link.symlink_to(outside)
+    assert path_within(str(inside), [str(root)])
+    assert path_within(str(inside), [str(inside)])
+    assert not path_within(str(outside), [str(root)])
+    assert not path_within(str(root / ".." / "secret"), [str(root)])
+    assert not path_within(str(link), [str(root)])
+
+
 def test_the_buffer_index_is_a_map_and_not_the_bodies(tmp_path: Path) -> None:
     from gaius.engine.services.ontology_buffer.forge import materialize
 
@@ -618,8 +759,12 @@ def test_forge_activity_is_an_otel_span_while_the_session_runs(tmp_path) -> None
 
 def test_structuring_does_not_call_scheduler_complete() -> None:
     root = Path(__file__).resolve().parents[2] / "src" / "gaius" / "engine" / "services" / "ontology_buffer"
-    text = "\n".join(path.read_text(encoding="utf-8") for path in root.glob("*.py"))
-    assert "Scheduler" not in text
+    offenders: list[str] = []
+    for path in sorted(root.glob("*.py")):
+        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+            if "Scheduler" in line and "OPENING_FORBIDDEN" not in line:
+                offenders.append(f"{path.name}:{lineno}")
+    assert offenders == []
 
 
 def test_hermit_accepts_or_refuses_closed() -> None:
@@ -967,6 +1112,10 @@ def test_a_consolidation_failure_asks_for_a_session_repair() -> None:
     )
     assert "trace_outline" in prompt
     assert "forge-trace" in prompt
+    assert "opening_write" in prompt
+    assert "gate_read" in prompt
+    assert "aperture_read" in prompt
+    assert "opening_stamp" in prompt
     assert "COMPLETE ACTIVITY TRACE" not in prompt
     assert prompt.index("TRACE RESOURCE") < prompt.index("FAILURE:")
     assert "blind" in prompt
@@ -991,11 +1140,13 @@ def test_a_consolidation_failure_asks_for_a_session_repair() -> None:
     framed = OverwatchJudge._parse_verdict(
         '{"in_contract": false, "diagnosis": "The opening left the tools unnamed.", '
         '"recommended_action": "propose_session_repair", "confidence": 0.9, '
+        '"opening_stamp": "20270101T000000000000Z", '
         '"framing": {"blind": ["hunted list_buffer as a Python global"], '
         '"add": ["list_buffer and sample_buffer are already MCP tools on the gaius connection."], '
         '"drop": ["Read the canonical ontology file before you sample."]}}'
     )
     assert framed is not None
+    assert framed["opening_stamp"] == "20270101T000000000000Z"
     assert framed["framing"]["add"][0].startswith("list_buffer")
     bare_framing = OverwatchJudge._parse_verdict(
         '{"in_contract": false, "diagnosis": "reasoner only", '
