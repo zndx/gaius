@@ -77,11 +77,19 @@ async def observe_wave(
         return {"status": "busy", "buffer": buffer}
     root = _root(forge_root)
     async with _wave:
+        _status(buffer, "started", f"opening one {buffer} slice")
         rows = entries if entries is not None else await _load(pool, buffer)
         fresh = [row for row in rows if row.id not in _judged and not row.judged]
         slice_rows = pack_slice(fresh, budget=budget)
         if not slice_rows:
+            _status(buffer, "empty", f"no unjudged {buffer} rows", terminal=True)
             return {"status": "empty", "buffer": buffer}
+        tokens = sum(estimate_tokens(row.text) for row in slice_rows)
+        _status(
+            buffer,
+            "packed",
+            f"{len(slice_rows)} entries, {tokens} tokens, budget {budget}",
+        )
         if index is None:
             from gaius.engine.services.portfolio.cycle import _sdg_index
 
@@ -113,7 +121,76 @@ async def observe_wave(
         _chain(root, admitted, observations)
         record = _body(root, buffer, slice_rows, "observed", "", admitted, observations)
         await record_outcome(pool, root, record)
+        _harvest(buffer, observations)
+        _status(
+            buffer,
+            "observed",
+            f"admitted {len(admitted)} across {len(observations)} observations",
+            terminal=True,
+            admitted=len(admitted),
+            observations=len(observations),
+        )
         return _public(record)
+
+
+def wave_busy() -> bool:
+    return _wave.locked()
+
+
+def unread_observations(root: Path, seen: dict[str, float]) -> list[str]:
+    """Observation prose written since the last look. Short files are skipped."""
+    from gaius.engine.services.ontology_buffer.forge import FORGE_REL, _split, observation_files
+
+    found: list[str] = []
+    for path in observation_files(root / FORGE_REL):
+        stamp = path.stat().st_mtime
+        key = str(path)
+        if seen.get(key) == stamp:
+            continue
+        seen[key] = stamp
+        header, body = _split(path.read_text(encoding="utf-8"))
+        if len(body) < 40:
+            continue
+        found.append(f"{header.get('type', '').strip()}: {body[:1500]}")
+    return found
+
+
+def _status(
+    buffer: str,
+    phase: str,
+    text: str,
+    *,
+    terminal: bool = False,
+    admitted: int = 0,
+    observations: int = 0,
+    guru: str = "",
+) -> None:
+    from gaius.engine.services.ontology_buffer.stream import publish
+
+    publish(
+        kind="status",
+        buffer=buffer,
+        phase=phase,
+        text=text,
+        terminal=terminal,
+        admitted=admitted,
+        observations=observations,
+        guru=guru,
+    )
+
+
+def _harvest(buffer: str, observations: list[Path]) -> None:
+    from gaius.engine.services.ontology_buffer.forge import _split
+    from gaius.engine.services.ontology_buffer.stream import publish
+
+    for path in observations:
+        header, body = _split(path.read_text(encoding="utf-8"))
+        publish(
+            kind="harvest",
+            buffer=buffer,
+            phase="observation",
+            text=f"{header.get('type', '').strip()}: {body[:1500]}",
+        )
 
 
 def _root(forge_root) -> Path:
@@ -233,6 +310,15 @@ async def _fail(
         await alert(record)
     else:
         await alert_failed_wave(pool, root, record)
+    _status(
+        buffer,
+        "failed",
+        why,
+        terminal=True,
+        admitted=len(admitted),
+        observations=len(observations),
+        guru=record["guru"],
+    )
     return _public(record)
 
 

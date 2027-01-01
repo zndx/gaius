@@ -84,6 +84,11 @@ class EngineStub(object):
                 request_serializer=zndx_dot_engine_dot_v1_dot_engine__pb2.PutAgendaItemRequest.SerializeToString,
                 response_deserializer=zndx_dot_engine_dot_v1_dot_engine__pb2.PutAgendaItemResponse.FromString,
                 _registered_method=True)
+        self.WatchObservations = channel.unary_stream(
+                '/zndx.engine.v1.Engine/WatchObservations',
+                request_serializer=zndx_dot_engine_dot_v1_dot_engine__pb2.WatchObservationsRequest.SerializeToString,
+                response_deserializer=zndx_dot_engine_dot_v1_dot_engine__pb2.ObservationUpdate.FromString,
+                _registered_method=True)
 
 
 class EngineServicer(object):
@@ -204,6 +209,19 @@ class EngineServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def WatchObservations(self, request, context):
+        """One harvest observation cycle, as a stream. The engine that holds the
+        buffers (Gaius) runs the cycle. Callers do not write that engine's files
+        or another project's board. Status events are enough to move a board the
+        caller owns. Reasoning and intermediate harvest results are on the same
+        stream so the caller can put them in front of a person when they steer
+        the conversation. start=false follows a cycle already open and does not
+        open one. (added 2027-01-01, gaius — additive v1.)
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_EngineServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -256,6 +274,11 @@ def add_EngineServicer_to_server(servicer, server):
                     servicer.PutAgendaItem,
                     request_deserializer=zndx_dot_engine_dot_v1_dot_engine__pb2.PutAgendaItemRequest.FromString,
                     response_serializer=zndx_dot_engine_dot_v1_dot_engine__pb2.PutAgendaItemResponse.SerializeToString,
+            ),
+            'WatchObservations': grpc.unary_stream_rpc_method_handler(
+                    servicer.WatchObservations,
+                    request_deserializer=zndx_dot_engine_dot_v1_dot_engine__pb2.WatchObservationsRequest.FromString,
+                    response_serializer=zndx_dot_engine_dot_v1_dot_engine__pb2.ObservationUpdate.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -528,6 +551,33 @@ class Engine(object):
             '/zndx.engine.v1.Engine/PutAgendaItem',
             zndx_dot_engine_dot_v1_dot_engine__pb2.PutAgendaItemRequest.SerializeToString,
             zndx_dot_engine_dot_v1_dot_engine__pb2.PutAgendaItemResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def WatchObservations(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_stream(
+            request,
+            target,
+            '/zndx.engine.v1.Engine/WatchObservations',
+            zndx_dot_engine_dot_v1_dot_engine__pb2.WatchObservationsRequest.SerializeToString,
+            zndx_dot_engine_dot_v1_dot_engine__pb2.ObservationUpdate.FromString,
             options,
             channel_credentials,
             insecure,

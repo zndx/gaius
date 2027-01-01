@@ -594,6 +594,58 @@ def _farm_entry() -> RawEntry:
     return RawEntry("farm", "prospects", "Organic farmland and a cash-flow ETF.", NOW, 0.0)
 
 
+def test_a_cycle_publishes_status_and_the_wire_keeps_reasoning(tmp_path: Path) -> None:
+    from gaius.engine.generated.zndx.engine.v1 import engine_pb2 as zpb
+    from gaius.engine.grpc.servicers.zndx_engine_servicer import _observation_update
+    from gaius.engine.services.ontology_buffer import observe as observe_mod
+    from gaius.engine.services.ontology_buffer.stream import subscribe, unsubscribe
+
+    queue = subscribe()
+    try:
+        observe_mod._judged.clear()
+
+        class Session:
+            async def prompt(self, _message: str) -> str:
+                return "Generation STALLED. #VLLM.00000005.STALLED"
+
+            async def close(self) -> None:
+                return None
+
+        async def alert(_record: dict) -> None:
+            return None
+
+        result = asyncio.run(observe_mod.observe_wave(
+            None,
+            "prospects",
+            entries=[_farm_entry()],
+            session=Session(),
+            forge_root=tmp_path,
+            index=[PROSPECT],
+            reasoner=lambda _instances: None,
+            alert=alert,
+        ))
+        events = []
+        while not queue.empty():
+            events.append(queue.get_nowait())
+    finally:
+        unsubscribe(queue)
+    assert result["status"] == "failed"
+    assert any(event["phase"] == "started" for event in events)
+    assert any(event["phase"] == "failed" and event["terminal"] for event in events)
+    wire = _observation_update(
+        {"kind": "reasoning", "phase": "thought", "text": "The farmland stretch should be attended."},
+        "prospects",
+    )
+    assert wire.kind == zpb.OBSERVATION_UPDATE_REASONING
+    assert "farmland" in wire.text
+    harvest = _observation_update(
+        {"kind": "harvest", "phase": "observation", "text": "prospect: Organic farmland is a prospect."},
+        "prospects",
+    )
+    assert harvest.kind == zpb.OBSERVATION_UPDATE_HARVEST
+    assert harvest.buffer == "prospects"
+
+
 def test_a_stalled_harvest_fails_and_alerts_overwatch(tmp_path: Path) -> None:
     from gaius.engine.services.ontology_buffer import observe as observe_mod
 

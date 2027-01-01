@@ -494,6 +494,13 @@ def activity_callback(forge: Path):
             emit_forge_activity(kind, text)
         except Exception as exc:
             log.warning("forge otel emit failed: %s", exc)
+        try:
+            from gaius.engine.services.ontology_buffer.stream import publish
+
+            wire = "reasoning" if kind == "thought" else "tool" if kind.startswith("tool") else "reasoning"
+            publish(kind=wire, text=text, phase=kind)
+        except Exception as exc:
+            log.warning("forge stream publish failed: %s", exc)
 
     path.write_text(
         f"# Forge activity\n\nOpened {datetime.now(timezone.utc).isoformat()}\n\n",

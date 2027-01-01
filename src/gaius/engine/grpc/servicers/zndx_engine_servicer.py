@@ -24,6 +24,28 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+_OBSERVATION_KIND = {
+    "status": zpb.OBSERVATION_UPDATE_STATUS,
+    "reasoning": zpb.OBSERVATION_UPDATE_REASONING,
+    "harvest": zpb.OBSERVATION_UPDATE_HARVEST,
+    "tool": zpb.OBSERVATION_UPDATE_TOOL,
+}
+
+
+def _observation_update(event: dict, buffer: str) -> zpb.ObservationUpdate:
+    kind = _OBSERVATION_KIND.get(str(event.get("kind") or ""), zpb.OBSERVATION_UPDATE_KIND_UNSPECIFIED)
+    return zpb.ObservationUpdate(
+        kind=kind,
+        buffer=str(event.get("buffer") or buffer),
+        phase=str(event.get("phase") or ""),
+        text=str(event.get("text") or "")[:8192],
+        admitted=int(event.get("admitted") or 0),
+        observations=int(event.get("observations") or 0),
+        guru=str(event.get("guru") or ""),
+        at_unix_ms=int(event.get("at_unix_ms") or 0),
+        terminal=bool(event.get("terminal")),
+    )
+
 PROJECT = "gaius"
 CAPABILITY_COGNITION = "cognition"
 CAPABILITY_THINKING = "thinking"
@@ -373,6 +395,86 @@ class GaiusZndxEngineServicer(zpb_grpc.EngineServicer):
                 yield _workload_profile_to_proto(snap)
         finally:
             publisher.unsubscribe(queue)
+
+    async def WatchObservations(self, request: zpb.WatchObservationsRequest, context: aio.ServicerContext):
+        """Stream one harvest cycle. The caller keeps its own board."""
+        from gaius.engine.services.agenda_notes import kb_root_from_env
+        from gaius.engine.services.ontology_buffer.observe import (
+            observe_wave,
+            unread_observations,
+            wave_busy,
+        )
+        from gaius.engine.services.ontology_buffer.stream import publish, subscribe, unsubscribe
+
+        buffer = (request.buffer or "").strip()
+        if buffer not in {"prospects", "ambient", "publishing"}:
+            await context.abort(
+                grpc.StatusCode.INVALID_ARGUMENT,
+                "buffer must be prospects, ambient, or publishing",
+            )
+            return
+        queue = subscribe()
+        task: asyncio.Task | None = None
+        if request.start:
+            if wave_busy():
+                publish(
+                    kind="status",
+                    buffer=buffer,
+                    phase="attached",
+                    text="A cycle is already open. This stream follows it.",
+                )
+            else:
+                pool = getattr(self._services, "db_pool", None)
+                if pool is None:
+                    unsubscribe(queue)
+                    await context.abort(
+                        grpc.StatusCode.UNAVAILABLE,
+                        "database pool is not initialized.\n  Try: /health fix postgres",
+                    )
+                    return
+                who = f"peer={request.peer or '-'} owner={request.owner or '-'}"
+                task = asyncio.create_task(observe_wave(pool, buffer))
+                publish(
+                    kind="status",
+                    buffer=buffer,
+                    phase="started",
+                    text=f"{who} buffer={buffer}",
+                )
+        seen: dict[str, float] = {}
+        root = kb_root_from_env()
+        try:
+            while not context.cancelled():
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=15.0)
+                except asyncio.TimeoutError:
+                    for prose in unread_observations(root, seen):
+                        yield _observation_update({
+                            "kind": "harvest",
+                            "buffer": buffer,
+                            "phase": "observation",
+                            "text": prose,
+                        }, buffer)
+                    alive = wave_busy() or (task is not None and not task.done())
+                    event = {
+                        "kind": "status",
+                        "phase": "heartbeat" if alive else "idle",
+                        "text": "cycle open" if alive else "no cycle is open",
+                        "terminal": not alive and task is None,
+                    }
+                for prose in unread_observations(root, seen):
+                    yield _observation_update({
+                        "kind": "harvest",
+                        "buffer": buffer,
+                        "phase": "observation",
+                        "text": prose,
+                    }, buffer)
+                yield _observation_update(event, buffer)
+                if event.get("terminal"):
+                    break
+                if task is not None and task.done() and queue.empty():
+                    break
+        finally:
+            unsubscribe(queue)
 
     async def Status(
         self,
