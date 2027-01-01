@@ -11,8 +11,10 @@ OUTLINE_LIMIT = 40
 SEARCH_LIMIT = 8
 
 
-def trace_mcp_config(cwd: str) -> dict[str, dict[str, str | list[str]]]:
+def trace_mcp_config(cwd: str) -> dict[str, dict]:
     """Stdio MCP that only pages the forge activity log."""
+    import os
+
     python = Path(cwd) / ".devenv" / "state" / "venv" / "bin" / "python"
     if python.is_file():
         command = str(python)
@@ -20,7 +22,12 @@ def trace_mcp_config(cwd: str) -> dict[str, dict[str, str | list[str]]]:
     else:
         command = "uv"
         args = ["run", "--no-sync", "python", "-m", "gaius.trace_mcp"]
-    return {"forge-trace": {"command": command, "args": args, "cwd": cwd}}
+    env = [
+        {"name": key, "value": os.environ[key]}
+        for key in ("PATH", "HOME", "LANG", "LD_LIBRARY_PATH", "GAIUS_KB_ROOT")
+        if os.environ.get(key)
+    ]
+    return {"forge-trace": {"command": command, "args": args, "cwd": cwd, "env": env}}
 
 
 def trace_path(root: Path) -> Path:

@@ -1074,12 +1074,18 @@ class GaiusACPClient:
                 # Add any additional configured MCP servers
                 if self.config.mcp_config:
                     for name, cfg in self.config.mcp_config.items():
+                        raw_env = cfg.get("env") or []
+                        if raw_env and isinstance(raw_env[0], dict):
+                            raw_env = [
+                                EnvVariable(name=item["name"], value=item["value"])
+                                for item in raw_env
+                            ]
                         mcp_servers.append(McpServerStdio(
                             name=name,
                             command=cfg.get("command", ""),
                             args=cfg.get("args", []),
                             cwd=cfg.get("cwd"),  # type: ignore[unknown-argument] - SDK stubs missing cwd kwarg
-                            env=cfg.get("env"),
+                            env=raw_env,
                         ))
 
                 # Create a new session with cwd and MCP servers
